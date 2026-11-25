@@ -1,8 +1,3 @@
-"""Tests for parse_and_filter: window filter, row validation, quarantine and the completeness check.
-
-All tests use fake rows (no HTTP), shaped like Elering's real response for one day.
-"""
-
 import pytest
 from datetime import date
 from lt_grid_pulse.ingest.elering import parse_and_filter
