@@ -1,10 +1,9 @@
-import time
 import json
-import httpx
 from pydantic import ValidationError
 from datetime import date, datetime, timezone
 from lt_grid_pulse.ingest.models import EleringRawRow, QuarantinedRow
 from lt_grid_pulse.utils.timez import local_day_bounds_utc, intervals_in_local_day
+from lt_grid_pulse.utils.api_call_retry import get_with_retry
 
 BASE_URL = "https://dashboard.elering.ee/api/nps/price"
 LOCATION_CODE = "lt"
@@ -12,37 +11,10 @@ LOCATION_CODE = "lt"
 
 def fetch_elering_api_nps_controller(day: date) -> list[dict[str, int | float | None]]:
     """Fetch Elering day-ahead prices for one Vilnius calendar day; return the raw LT rows."""
+
     start_dt, end_dt = local_day_bounds_utc(day)
     params = {"start": start_dt.isoformat(), "end": end_dt.isoformat()}
-
-    attempts = 0
-    max_attempts = 5
-    last_error = None
-    retry_time = 0.5
-
-    while attempts < max_attempts:
-        try:
-            r = httpx.get(BASE_URL, params=params, timeout=2)
-            r.raise_for_status()
-            break
-
-        except (httpx.NetworkError, httpx.TimeoutException) as exc:
-            print(f"Attempt {attempts + 1}: network issue ({exc}), retrying...")
-            last_error = exc
-
-        except httpx.HTTPStatusError as exc:
-            if exc.response.is_client_error and exc.response.status_code != 429:
-                raise
-            print(
-                f"Attempt {attempts + 1}: got {exc.response.status_code}, retrying..."
-            )
-            last_error = exc
-
-        attempts += 1
-        retry_time *= 2
-        if attempts == max_attempts:
-            raise last_error
-        time.sleep(retry_time)
+    r = get_with_retry(BASE_URL, params=params)
 
     data = r.json()
 
