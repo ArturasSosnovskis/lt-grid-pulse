@@ -155,10 +155,7 @@ def test_meteo_input_model_ts_validity(change, expected_time):
 
 
 EXTRA_METEO_KEYS = [
-    (
-        {**REAL_METEO_ROW, "foo": 1},
-        set(REAL_METEO_ROW)
-    ),
+    ({**REAL_METEO_ROW, "foo": 1}, set(REAL_METEO_ROW)),
 ]
 
 

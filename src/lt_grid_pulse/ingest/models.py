@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, ConfigDict, field_validator, AwareDatetime
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date
+from lt_grid_pulse.utils.timez import parse_iso_assume_utc
 
 # Sanity limits for electricity prices in Lithuania, manual choice.
 # Records with prices outside the range go to quarantine.
@@ -71,10 +72,8 @@ class MeteoRawRow(BaseModel):
     @field_validator("observationTimeUtc", mode="before")
     @classmethod
     def parse_utc(cls, value):
-        if isinstance(value, str):
-            value_dt = datetime.fromisoformat(value)
-            if value_dt.tzinfo is not None:
-                return value_dt.astimezone(timezone.utc)
-            return value_dt.replace(tzinfo=timezone.utc)
+        if isinstance(value,str):
+            return parse_iso_assume_utc(value)
         else:
             return value
+  
