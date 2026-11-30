@@ -43,6 +43,14 @@ def fetch_meteo_data_per_station(station_code: str, date_utc: date) -> list[dict
     return get_with_retry(observation_url).json()["observations"]
 
 
+def fetch_meteo_data_per_station_latest_24h(station_code: str) -> list[dict]:
+    """Fetch meteo observation data for one station for last 24 hours (rolling period)."""
+    observation_latest_date_url = (
+        f"{STATION_LIST_URL}/{station_code}/observations/latest"
+    )
+    return get_with_retry(observation_latest_date_url).json()["observations"]
+
+
 def validate_rows(
     station_code: str, day: date, raw_rows: list[dict]
 ) -> tuple[list[dict], list[QuarantinedRow]]:
@@ -123,3 +131,14 @@ def cut_local_day(
             f"Warning: {station_code}: for {local_day} expected {expected_count} row counts, got {overall_row_cnt}."
         )
     return taken_in, quarantined
+
+
+def latest_24h_data(station_code: str) -> tuple[list[dict], list[QuarantinedRow]]:
+    """Return  Meteo measurements in UTC for latest 24h.
+
+    Quarantined: rows with missing or unparsable timestamps, rows that failed model validation.
+
+    Return (taken_in, quarantined_rows).
+    """
+    rows = fetch_meteo_data_per_station_latest_24h(station_code=station_code)
+    return validate_rows(station_code=station_code, day=date.today(), raw_rows=rows)
