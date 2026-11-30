@@ -40,7 +40,7 @@ METEO_RELATIVE_HUMIDITY_UPPER_BOUND = 100
 class MeteoRawRow(BaseModel):
     model_config = ConfigDict(strict=True)
 
-    observationTimeUtc: AwareDatetime
+    observationTimeUtc: AwareDatetime = Field(serialization_alias="ts_utc")
     airTemperature: float | None = Field(
         default=None,
         ge=METEO_AIR_TEMPERATURE_LOWER_BOUND,
@@ -72,8 +72,7 @@ class MeteoRawRow(BaseModel):
     @field_validator("observationTimeUtc", mode="before")
     @classmethod
     def parse_utc(cls, value):
-        if isinstance(value,str):
+        if isinstance(value, str):
             return parse_iso_assume_utc(value)
         else:
             return value
-  

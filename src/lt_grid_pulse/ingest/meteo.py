@@ -1,4 +1,14 @@
+import json
+from datetime import date
+from pydantic import ValidationError
 from lt_grid_pulse.utils.api_call_retry import get_with_retry
+from lt_grid_pulse.ingest.models import QuarantinedRow, MeteoRawRow
+from lt_grid_pulse.utils.timez import (
+    local_day_bounds_utc,
+    dates_in_period,
+    parse_iso_assume_utc,
+    intervals_in_local_day,
+)
 
 STATION_CODES = {
     "vilniaus-ams",
@@ -25,3 +35,69 @@ def check_stations_exist(wanted_codes: set[str], stations: list[dict]) -> None:
     missing_codes = wanted_codes - available_codes
     if missing_codes:
         raise ValueError(f"Station codes missing: {', '.join(sorted(missing_codes))}")
+
+
+def fetch_meteo_data_per_station(station_code: str, date_utc: date) -> list[dict]:
+    """Fetch meteo observation data for one station for one UTC date."""
+    observation_url = f"{STATION_LIST_URL}/{station_code}/observations/{date_utc}"
+    return get_with_retry(observation_url).json()["observations"]
+
+
+def cut_local_day(
+    station_code: str, local_day: date, raw_rows: list[dict]
+) -> tuple[list[dict], list[QuarantinedRow]]:
+    """Return the Meteo measurements in UTC for a given local_day.
+
+    Filter by local_day's start/end_datetimes converted to UTC.
+    Rows outside the window are dropped.
+    Quarantined: rows with missing or unparsable timestamps, in-period rows that failed model validation.
+    Print a warning if the returned + quarantined row counts are not as expected.
+
+    Return (good_rows, quarantined_rows).
+    """
+    start_dt, end_dt = local_day_bounds_utc(local_day)
+    taken_in = []
+    quarantined = []
+
+    for row in raw_rows:
+        try:
+            ts = parse_iso_assume_utc(row["observationTimeUtc"])
+        except (KeyError, TypeError, ValueError):
+            quarantined.append(
+                QuarantinedRow(
+                    day=local_day,
+                    raw=json.dumps(row),
+                    reason=f"{station_code} | observationTimeUtc: missing or not a time.",
+                )
+            )
+            continue
+        if not start_dt <= ts < end_dt:
+            continue
+        try:
+            checked = MeteoRawRow.model_validate(row)
+            good_row = {
+                "station_code": station_code,
+                **checked.model_dump(by_alias=True),
+            }
+            taken_in.append(good_row)
+
+        except ValidationError as exc:
+            quarantined.append(
+                QuarantinedRow(
+                    day=local_day,
+                    raw=json.dumps(row),
+                    reason=f"{station_code} | "
+                    + "; ".join(
+                        f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
+                    ),
+                )
+            )
+    taken_row_cnt = len(taken_in)
+    quarantined_row_cnt = len(quarantined)
+    overall_row_cnt = taken_row_cnt + quarantined_row_cnt
+    expected_count = intervals_in_local_day(local_day, minutes=60)
+    if expected_count != overall_row_cnt:
+        print(
+            f"Warning: {station_code}: for {local_day} expected {expected_count} row counts, got {overall_row_cnt}."
+        )
+    return taken_in, quarantined
