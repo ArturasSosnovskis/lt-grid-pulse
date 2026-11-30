@@ -1,13 +1,25 @@
 import typer
+import time
 import pandas as pd
 from pathlib import Path
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated
 from lt_grid_pulse.utils.timez import dates_in_period
 from lt_grid_pulse.ingest.elering import (
     fetch_elering_api_nps_controller,
     parse_and_filter,
 )
+
+from lt_grid_pulse.ingest.meteo import (
+    fetch_meteo_api_get_stations,
+    fetch_meteo_data_per_station,
+    check_stations_exist,
+    cut_local_day,
+    STATION_CODES,
+)
+
+# meteo.lt allows 180 requests/min → 1 request per 1/3 of a  second
+METEO_PAUSE_BETWEEN_REQUESTS = 1 / 3
 
 app = typer.Typer()
 
@@ -42,7 +54,9 @@ def elering(
         good_rows, quarantined_rows = parse_and_filter(day, daily_dataset)
         all_good_rows.extend(good_rows)
         all_quarantined_rows.extend(quarantined_rows)
-        print(f"{day}: {len(good_rows)} rows returned, {len(quarantined_rows)} rows quarantined")
+        print(
+            f"{day}: {len(good_rows)} rows returned, {len(quarantined_rows)} rows quarantined"
+        )
 
     all_good_rows_df = pd.DataFrame(all_good_rows)
     all_good_rows_df.to_parquet(out, index=False)
@@ -54,8 +68,92 @@ def elering(
         all_quarantined_rows_df.to_parquet(quarantine_out, index=False)
         print(f"Quarantined {len(all_quarantined_rows_df)} rows to: {quarantine_out}")
     else:
-        quarantine_out.unlink(missing_ok=True)  # remove a stale file from an earlier run
+        quarantine_out.unlink(
+            missing_ok=True
+        )  # remove a stale file from an earlier run
         print("No rows quarantined")
+
+
+@app.command()
+def meteo(
+    start: Annotated[
+        date,
+        typer.Option(help="Start date (Vilnius Local Time) of the requested period."),
+    ],
+    end: Annotated[
+        date,
+        typer.Option(
+            help="End date (inclusive, also Vilnius Local Time) of the requested period."
+        ),
+    ],
+    out: Annotated[Path, typer.Option(help="Path to which the output file is saved.")],
+):
+    """Fetch Meteo.lt weather measurements observations for a date range and store them to a Parquet file."""
+
+    request_count = 0
+    t0 = time.perf_counter()
+    try:
+        utc_dates = dates_in_period(start - timedelta(days=1), end)
+        local_days = dates_in_period(start, end)
+    except ValueError as exc:
+        raise typer.BadParameter(message=str(exc))
+
+    check_stations_exist(
+        wanted_codes=STATION_CODES, stations=fetch_meteo_api_get_stations()
+    )
+    time.sleep(METEO_PAUSE_BETWEEN_REQUESTS)
+    request_count += 1
+
+    out.parent.mkdir(exist_ok=True, parents=True)
+
+    all_good_rows = []
+    all_quarantined_rows = []
+
+    for station in STATION_CODES:
+        previous_day_rows = fetch_meteo_data_per_station(
+            station_code=station, date_utc=utc_dates[0]
+        )
+        time.sleep(METEO_PAUSE_BETWEEN_REQUESTS)
+        request_count += 1
+
+        for local_day, utc_date in zip(local_days, utc_dates[1:]):
+            current_day_rows = fetch_meteo_data_per_station(
+                station_code=station, date_utc=utc_date
+            )
+            time.sleep(METEO_PAUSE_BETWEEN_REQUESTS)
+            request_count += 1
+
+            good_rows, quarantined_rows = cut_local_day(
+                station_code=station,
+                local_day=local_day,
+                raw_rows=previous_day_rows + current_day_rows,
+            )
+
+            all_good_rows.extend(good_rows)
+            all_quarantined_rows.extend(quarantined_rows)
+            print(
+                f"{station}: {local_day} -> {len(good_rows)} rows returned, {len(quarantined_rows)} rows quarantined"
+            )
+            previous_day_rows = current_day_rows
+    all_good_rows_df = pd.DataFrame(all_good_rows)
+    all_good_rows_df.to_parquet(out, index=False)
+    print(f"Wrote {len(all_good_rows_df)} rows to: {out}")
+
+    quarantine_out = out.with_stem(f"{out.stem}_quarantine")
+    if len(all_quarantined_rows) > 0:
+        all_quarantined_rows_df = pd.DataFrame(all_quarantined_rows)
+        all_quarantined_rows_df.to_parquet(quarantine_out, index=False)
+        print(f"Quarantined {len(all_quarantined_rows_df)} rows to {quarantine_out}")
+    else:
+        quarantine_out.unlink(
+            missing_ok=True
+        )  # remove a stale file from an earlier run
+        print("No rows quarantined")
+
+    elapsed_s = time.perf_counter() - t0
+    print(
+        f"Rows written: {len(all_good_rows)}, requests made: {request_count}, took {elapsed_s:.1f} seconds."
+    )
 
 
 @app.callback()
