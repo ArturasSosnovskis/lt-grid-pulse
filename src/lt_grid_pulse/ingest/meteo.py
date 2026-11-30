@@ -43,6 +43,39 @@ def fetch_meteo_data_per_station(station_code: str, date_utc: date) -> list[dict
     return get_with_retry(observation_url).json()["observations"]
 
 
+def validate_rows(
+    station_code: str, day: date, raw_rows: list[dict]
+) -> tuple[list[dict], list[QuarantinedRow]]:
+    """Validate rows against the MeteoRawRow model, returns good_rows, quarantined_rows.
+
+    No filtering or counting done."""
+    taken_in = []
+    quarantined = []
+
+    for row in raw_rows:
+        try:
+
+            checked = MeteoRawRow.model_validate(row)
+            good_row = {
+                "station_code": station_code,
+                **checked.model_dump(by_alias=True),
+            }
+            taken_in.append(good_row)
+
+        except ValidationError as exc:
+            quarantined.append(
+                QuarantinedRow(
+                    day=day,
+                    raw=json.dumps(row),
+                    reason=f"{station_code} | "
+                    + "; ".join(
+                        f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
+                    ),
+                )
+            )
+    return taken_in, quarantined
+
+
 def cut_local_day(
     station_code: str, local_day: date, raw_rows: list[dict]
 ) -> tuple[list[dict], list[QuarantinedRow]]:
@@ -56,14 +89,16 @@ def cut_local_day(
     Return (good_rows, quarantined_rows).
     """
     start_dt, end_dt = local_day_bounds_utc(local_day)
-    taken_in = []
-    quarantined = []
+
+    quarantined_bad_ts = []
+
+    filtered_in_period_windows = []
 
     for row in raw_rows:
         try:
             ts = parse_iso_assume_utc(row["observationTimeUtc"])
         except (KeyError, TypeError, ValueError):
-            quarantined.append(
+            quarantined_bad_ts.append(
                 QuarantinedRow(
                     day=local_day,
                     raw=json.dumps(row),
@@ -73,25 +108,12 @@ def cut_local_day(
             continue
         if not start_dt <= ts < end_dt:
             continue
-        try:
-            checked = MeteoRawRow.model_validate(row)
-            good_row = {
-                "station_code": station_code,
-                **checked.model_dump(by_alias=True),
-            }
-            taken_in.append(good_row)
+        filtered_in_period_windows.append(row)
 
-        except ValidationError as exc:
-            quarantined.append(
-                QuarantinedRow(
-                    day=local_day,
-                    raw=json.dumps(row),
-                    reason=f"{station_code} | "
-                    + "; ".join(
-                        f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
-                    ),
-                )
-            )
+    taken_in, quarantined_by_validation = validate_rows(
+        station_code=station_code, day=local_day, raw_rows=filtered_in_period_windows
+    )
+    quarantined = quarantined_bad_ts + quarantined_by_validation
     taken_row_cnt = len(taken_in)
     quarantined_row_cnt = len(quarantined)
     overall_row_cnt = taken_row_cnt + quarantined_row_cnt
