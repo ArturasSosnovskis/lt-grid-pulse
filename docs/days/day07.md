@@ -49,7 +49,7 @@ Values below are real (checked 25 Nov 2026), station `vilniaus-ams`.
 | Out | local day **17 Nov** for Vilnius | **24** rows, `2026-11-16 22:00 UTC` … `2026-11-17 21:00 UTC`; first row `airTemperature` 3.6, `windSpeed` 4.7 |
 | Out | local day **25 Oct** (autumn) | **25** rows, `2026-10-24 21:00` … `2026-10-25 21:00` UTC; first row 7.9 °C |
 | Out | local day **29 Mar 2026** (spring) | **23** rows, `2026-03-28 22:00` … `2026-03-29 20:00` UTC; first row 6.2 °C |
-| Out 1 | `meteo --start 2026-10-01 --end 2026-10-31 --out data/raw/meteo_2026-10.parquet` | **3,725 rows** (5 stations × 745 hours: 31 × 24 + 1 for the autumn clock change); 0 quarantined; **160 requests**, no 429 |
+| Out 1 | `meteo-observations --start 2026-10-01 --end 2026-10-31 --out data/raw/meteo_2026-10.parquet` | **3,725 rows** (5 stations × 745 hours: 31 × 24 + 1 for the autumn clock change); 0 quarantined; **160 requests**, no 429 |
 | Out 2 | Out 1 again | same rows, same counts (idempotent); no quarantine file |
 | Tests | fake UTC dates with a `"windSpeed": null` row | row **kept**, `windSpeed` missing in the output |
 | Tests | a row with `"airTemperature": "7.9"` (text) or `120` | quarantined, reason names `airTemperature` |
@@ -90,7 +90,7 @@ Values below are real (checked 25 Nov 2026), station `vilniaus-ams`.
 - [ ] A pydantic model for one observation row; nulls kept, bad types/bounds rejected (tests)
 - [ ] Observations for one station and one local day: 24 / 25 / 23 rows on the three days above (tests on fake data)
 - [ ] Latest-observations function returns the last 24 hours as aware UTC rows
-- [ ] CLI `meteo --start --end --out`: Out 1 and Out 2 as expected, 160 requests, paced
+- [ ] CLI `meteo-observations --start --end --out`: Out 1 and Out 2 as expected, 160 requests, paced
 - [ ] Long-term forecast for the 5 cities saved with its creation time
 - [ ] `uv run pytest` green; README updated; PR opened, reviewed, merged; branch deleted
 - [ ] Week 1 practice: still open (see the end of this file)
@@ -106,7 +106,7 @@ Values below are real (checked 25 Nov 2026), station `vilniaus-ams`.
 | 4 | Observation model + tests | coding | 50 min | Wed |
 | 5 | Observations for a local day (two UTC dates → cut → validate → count) + tests | coding | 1 h | Wed |
 | 6 | Latest observations | coding | 15 min | Wed (or Sat) |
-| 7 | CLI `meteo` with pacing; Out 1-2 | coding | 45 min | Sat |
+| 7 | CLI `meteo-observations` with pacing; Out 1-2 | coding | 45 min | Sat |
 | 8 | Long-term forecast snapshot | coding | 40 min | Sat |
 | 9 | README, PR, review, merge | setup | 20 min | Sat |
 | 10 | Close the day | close | 10 min | Sat |
@@ -319,7 +319,7 @@ SQL comparison: Snowflake's warehouse concurrency limit: extra queries wait in a
 [api.meteo.lt: "Užklausų ribojimas" (request limits)](https://api.meteo.lt/): 180 per minute **and** no more than 20,000 per day per IP, or the IP may be blocked without warning (matters for the Day 10 two-year backfill: 5 stations × ~730 dates ≈ 3,650, fine in one day).
 
 ### Do
-1. `meteo --start --end --out` in `cli.py`, same options and messages as `elering`. It checks the stations first,
+1. `meteo-observations --start --end --out` in `cli.py`, same options and messages as `elering`. It checks the stations first,
    then per station fetches each UTC date once (the day before `start` … `end`), then cuts each local day.
 2. A per-day summary line (station, day, rows, quarantined, warning if short) and a total. Quarantine file rules as Day 6.
 3. Run Out 1 and Out 2. Count your requests (a counter, or the summary) = 160; elapsed time ≈ 1 min.
@@ -328,7 +328,7 @@ SQL comparison: Snowflake's warehouse concurrency limit: extra queries wait in a
 |---|---|
 | rows in the file | 3,725 |
 | rows per station | 745 each |
-| `ts_utc` min / max | `2026-09-30 21:00+00:00` / `2026-10-31 22:00+00:00` |
+| `ts_utc` min / max | `2026-09-30 21:00+00:00` / `2026-10-31 21:00+00:00` (the window ends at 22:00, excluded) |
 | rows per station on 25 Oct local | 25 |
 | quarantine file | none |
 
