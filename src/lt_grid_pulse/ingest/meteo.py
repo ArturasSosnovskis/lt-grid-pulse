@@ -1,8 +1,8 @@
 import json
-from datetime import date
+from datetime import date, datetime
 from pydantic import ValidationError
 from lt_grid_pulse.utils.api_call_retry import get_with_retry
-from lt_grid_pulse.ingest.models import QuarantinedRow, MeteoRawRow
+from lt_grid_pulse.ingest.models import QuarantinedRow, MeteoRawRow, MeteoForecastRow
 from lt_grid_pulse.utils.timez import (
     local_day_bounds_utc,
     dates_in_period,
@@ -18,8 +18,11 @@ STATION_CODES = {
     "panevezio-ams",
 }
 
+PLACE_CODES = {"vilnius", "kaunas", "klaipeda", "siauliai", "panevezys"}
+
 BASE_URL = "https://api.meteo.lt/v1"
 STATION_LIST_URL = BASE_URL + "/stations"
+FORECAST_BASE_URL = BASE_URL + "/places"
 
 
 def fetch_meteo_api_get_stations() -> list[dict]:
@@ -51,7 +54,7 @@ def fetch_meteo_data_per_station_latest_24h(station_code: str) -> list[dict]:
     return get_with_retry(observation_latest_date_url).json()["observations"]
 
 
-def validate_rows(
+def validate_observation_rows(
     station_code: str, day: date, raw_rows: list[dict]
 ) -> tuple[list[dict], list[QuarantinedRow]]:
     """Validate rows against the MeteoRawRow model, returns good_rows, quarantined_rows.
@@ -118,7 +121,7 @@ def cut_local_day(
             continue
         filtered_in_period_windows.append(row)
 
-    taken_in, quarantined_by_validation = validate_rows(
+    taken_in, quarantined_by_validation = validate_observation_rows(
         station_code=station_code, day=local_day, raw_rows=filtered_in_period_windows
     )
     quarantined = quarantined_bad_ts + quarantined_by_validation
@@ -141,4 +144,48 @@ def latest_24h_data(station_code: str) -> tuple[list[dict], list[QuarantinedRow]
     Return (taken_in, quarantined_rows).
     """
     rows = fetch_meteo_data_per_station_latest_24h(station_code=station_code)
-    return validate_rows(station_code=station_code, day=date.today(), raw_rows=rows)
+    return validate_observation_rows(
+        station_code=station_code, day=date.today(), raw_rows=rows
+    )
+
+
+def validate_forecast_rows(
+    place_code: str, created_utc: datetime, raw_rows: list[dict]
+) -> tuple[list[dict], list[QuarantinedRow]]:
+    taken_in = []
+    quarantined = []
+
+    for row in raw_rows:
+        try:
+            checked = MeteoForecastRow.model_validate(row)
+            good_row = {
+                "place_code": place_code,
+                "forecast_created_utc": created_utc,
+                **checked.model_dump(by_alias=True),
+            }
+            taken_in.append(good_row)
+        except ValidationError as exc:
+            quarantined.append(
+                QuarantinedRow(
+                    day=created_utc.date(),
+                    raw=json.dumps(row),
+                    reason=f"{place_code} | "
+                    + "; ".join(
+                        f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
+                    ),
+                )
+                
+            )
+    return taken_in, quarantined
+
+
+def fetch_forecast(place_code: str) -> tuple[list[dict], list[QuarantinedRow]]:
+    url = f"{FORECAST_BASE_URL}/{place_code}/forecasts/long-term"
+
+    data = get_with_retry(url=url).json()
+    created_utc = parse_iso_assume_utc(data["forecastCreationTimeUtc"])
+    forecasts = data["forecastTimestamps"]
+    taken_in, quarantined = validate_forecast_rows(
+        place_code=place_code, created_utc=created_utc, raw_rows=forecasts
+    )
+    return taken_in, quarantined
