@@ -2,7 +2,7 @@ import typer
 import time
 import pandas as pd
 from pathlib import Path
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
 from typing import Annotated
 from lt_grid_pulse.utils.timez import dates_in_period
 from lt_grid_pulse.ingest.elering import (
@@ -15,7 +15,9 @@ from lt_grid_pulse.ingest.meteo import (
     fetch_meteo_data_per_station,
     check_stations_exist,
     cut_local_day,
+    fetch_forecast,
     STATION_CODES,
+    PLACE_CODES,
 )
 
 # meteo.lt allows 180 requests/min → 1 request per 1/3 of a  second
@@ -75,7 +77,7 @@ def elering(
 
 
 @app.command()
-def meteo(
+def meteo_observations(
     start: Annotated[
         date,
         typer.Option(help="Start date (Vilnius Local Time) of the requested period."),
@@ -154,6 +156,69 @@ def meteo(
     print(
         f"Rows written: {len(all_good_rows)}, requests made: {request_count}, took {elapsed_s:.1f} seconds."
     )
+
+
+@app.command()
+def meteo_forecast(
+    out: Annotated[
+        Path,
+        typer.Option(
+            help="Path to which the output file is saved. "
+            "Adds the forecast creation timestamp to the filename."
+        ),
+    ],
+):
+    """Fetch Meteo.lt latest weather forecast and store it to a Parquet file.
+
+    Adds the forecast creation timestamp to the filename.
+    """
+
+    all_good_rows = []
+    all_quarantined_rows = []
+    request_count = 0
+
+    t0 = time.perf_counter()
+    out.parent.mkdir(exist_ok=True, parents=True)
+
+    for place in PLACE_CODES:
+        good_rows, quarantined_rows = fetch_forecast(place)
+
+        time.sleep(METEO_PAUSE_BETWEEN_REQUESTS)
+        request_count += 1
+
+        all_good_rows.extend(good_rows)
+        all_quarantined_rows.extend(quarantined_rows)
+
+    if not all_good_rows:
+        print(
+            f"No valid forecast rows from {len(PLACE_CODES)} places "
+            f"({len(all_quarantined_rows)} quarantined), nothing written."
+        )
+        raise typer.Exit(code=1)
+
+    datetime_mark = datetime.strftime(
+        all_good_rows[0]["forecast_created_utc"], "%Y%m%dT%H%M%SZ"
+    )
+
+    good_rows_out = out.with_stem(f"{out.stem}_{datetime_mark}")
+    all_good_rows_df = pd.DataFrame(all_good_rows)
+    all_good_rows_df.to_parquet(good_rows_out, index=False)
+
+    elapsed_s = time.perf_counter() - t0
+    print(
+        f"Wrote {len(all_good_rows_df)} rows to: {good_rows_out}, took {elapsed_s:.1f} seconds and {request_count} requests."
+    )
+
+    quarantine_out = out.with_stem(f"{out.stem}_{datetime_mark}_quarantine")
+    if len(all_quarantined_rows) > 0:
+        all_quarantined_rows_df = pd.DataFrame(all_quarantined_rows)
+        all_quarantined_rows_df.to_parquet(quarantine_out, index=False)
+        print(f"Quarantined {len(all_quarantined_rows_df)} rows to {quarantine_out}")
+    else:
+        quarantine_out.unlink(
+            missing_ok=True
+        )  # remove a stale file from an earlier run
+        print("No rows quarantined")
 
 
 @app.callback()

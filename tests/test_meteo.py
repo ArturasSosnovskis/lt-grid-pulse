@@ -10,10 +10,10 @@ FAKE_STATIONS = [{"code": v} for v in STATION_CODES]
 
 
 def test_check_stations_exist():
-    check_stations_exist(wanted_codes=STATION_CODES, stations=FAKE_STATIONS)
+    check_stations_exist(wanted_codes=set(STATION_CODES), stations=FAKE_STATIONS)
 
 
-WANTED_CODES_ERROR = STATION_CODES | {"none-ams"}
+WANTED_CODES_ERROR = STATION_CODES + ["none-ams"]
 
 
 def test_check_stations_exist_raise_error():

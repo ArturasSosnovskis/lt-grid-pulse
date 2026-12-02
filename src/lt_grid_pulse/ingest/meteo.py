@@ -10,15 +10,15 @@ from lt_grid_pulse.utils.timez import (
     intervals_in_local_day,
 )
 
-STATION_CODES = {
+STATION_CODES = [
     "vilniaus-ams",
     "kauno-ams",
     "klaipedos-ams",
     "siauliu-ams",
     "panevezio-ams",
-}
+]
 
-PLACE_CODES = {"vilnius", "kaunas", "klaipeda", "siauliai", "panevezys"}
+PLACE_CODES = ["vilnius", "kaunas", "klaipeda", "siauliai", "panevezys"]
 
 BASE_URL = "https://api.meteo.lt/v1"
 STATION_LIST_URL = BASE_URL + "/stations"
@@ -32,10 +32,10 @@ def fetch_meteo_api_get_stations() -> list[dict]:
     return stations
 
 
-def check_stations_exist(wanted_codes: set[str], stations: list[dict]) -> None:
+def check_stations_exist(wanted_codes: list[str], stations: list[dict]) -> None:
     """Check if all required stations are returned. Raise ValueError with missing codes."""
     available_codes = {station["code"] for station in stations}
-    missing_codes = wanted_codes - available_codes
+    missing_codes = set(wanted_codes) - available_codes
     if missing_codes:
         raise ValueError(f"Station codes missing: {', '.join(sorted(missing_codes))}")
 
@@ -152,6 +152,13 @@ def latest_24h_data(station_code: str) -> tuple[list[dict], list[QuarantinedRow]
 def validate_forecast_rows(
     place_code: str, created_utc: datetime, raw_rows: list[dict]
 ) -> tuple[list[dict], list[QuarantinedRow]]:
+    """Validate forecast rows against the MeteoForecastRow model.
+
+    Good rows get place_code and forecast_created_utc added.
+    Quarantined: rows that failed model validation (day = UTC date of the forecast creation).
+
+    Return (taken_in, quarantined_rows).
+    """
     taken_in = []
     quarantined = []
 
@@ -174,12 +181,17 @@ def validate_forecast_rows(
                         f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
                     ),
                 )
-                
             )
     return taken_in, quarantined
 
 
 def fetch_forecast(place_code: str) -> tuple[list[dict], list[QuarantinedRow]]:
+    """Fetch the latest long-term forecast for one place and validate its rows.
+
+    One request; ~85 future timestamps, all stamped with the forecast's creation time (UTC).
+
+    Return (taken_in, quarantined_rows).
+    """
     url = f"{FORECAST_BASE_URL}/{place_code}/forecasts/long-term"
 
     data = get_with_retry(url=url).json()
