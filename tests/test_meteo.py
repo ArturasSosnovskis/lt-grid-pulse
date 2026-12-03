@@ -2,15 +2,16 @@ import pytest
 from lt_grid_pulse.ingest.meteo import (
     check_stations_exist,
     cut_local_day,
+    validate_forecast_rows,
     STATION_CODES,
 )
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, timezone
 
 FAKE_STATIONS = [{"code": v} for v in STATION_CODES]
 
 
 def test_check_stations_exist():
-    check_stations_exist(wanted_codes=set(STATION_CODES), stations=FAKE_STATIONS)
+    check_stations_exist(wanted_codes=STATION_CODES, stations=FAKE_STATIONS)
 
 
 WANTED_CODES_ERROR = STATION_CODES + ["none-ams"]
@@ -107,3 +108,39 @@ def test_cut_local_day_bad_temperature(
     assert len(good) == expected_count
     assert len(quarantined) == 1
     assert "Warning" not in out
+
+
+FORECAST_CREATED_UTC = datetime(2026, 12, 2, 17, 17, 34, tzinfo=timezone.utc)
+FAKE_FORECAST_ROWS = [
+    {"forecastTimeUtc": "2026-12-02 17:00:00", "airTemperature": -0.9},
+    {"forecastTimeUtc": "2026-12-02 18:00:00", "airTemperature": None},
+    {"forecastTimeUtc": "2026-12-02 19:00:00", "airTemperature": "x"},
+]
+
+
+def test_validate_forecast_rows_adds_place_and_creation_time():
+    good, quarantined = validate_forecast_rows(
+        place_code="vilnius",
+        created_utc=FORECAST_CREATED_UTC,
+        raw_rows=FAKE_FORECAST_ROWS[:2],
+    )
+
+    assert len(good) == 2
+    assert quarantined == []
+    assert good[0]["place_code"] == "vilnius"
+    assert good[0]["forecast_created_utc"] == FORECAST_CREATED_UTC
+    assert good[0]["ts_utc"] == datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
+    assert good[1]["airTemperature"] is None  # null kept, not quarantined
+
+
+def test_validate_forecast_rows_quarantines_bad_row():
+    good, quarantined = validate_forecast_rows(
+        place_code="kaunas",
+        created_utc=FORECAST_CREATED_UTC,
+        raw_rows=FAKE_FORECAST_ROWS,
+    )
+
+    assert len(good) == 2
+    assert len(quarantined) == 1
+    assert quarantined[0].day == date(2026, 12, 2)
+    assert quarantined[0].reason.startswith("kaunas | airTemperature")

@@ -1,7 +1,7 @@
 import pytest
 from datetime import datetime, timezone
 from pydantic import ValidationError
-from lt_grid_pulse.ingest.models import EleringRawRow, MeteoRawRow
+from lt_grid_pulse.ingest.models import EleringRawRow, MeteoRawRow, MeteoForecastRow
 
 
 # ELERING MODEL TESTS
@@ -163,3 +163,61 @@ EXTRA_METEO_KEYS = [
 def test_meteo_input_model_ignore_extra_columns(row, expected_columns):
     columns = MeteoRawRow.model_validate(row).model_dump().keys()
     assert expected_columns == columns
+
+
+# METEO FORECAST MODEL TESTS
+REAL_FORECAST_ROW = {
+    "forecastTimeUtc": "2026-12-02 17:00:00",
+    "airTemperature": -0.9,
+    "feelsLikeTemperature": -4.6,
+    "windSpeed": 3,
+    "windGust": 6,
+    "windDirection": 206,
+    "cloudCover": 100,
+    "seaLevelPressure": 1029,
+    "relativeHumidity": 83,
+    "totalPrecipitation": 0,
+    "conditionCode": "cloudy",
+}
+
+VALID_FORECAST_CHANGES = [
+    {},
+    {"windGust": None},  # null kept
+    {"airTemperature": 7},  # int where a float is expected → 7.0
+    {"cloudCover": 100},  # upper bound, inclusive
+    {"totalPrecipitation": 0.0},  # lower bound, inclusive
+]
+
+
+@pytest.mark.parametrize(
+    "change",
+    VALID_FORECAST_CHANGES,
+    ids=["real_row", "null_gust", "air_int_as_float", "cloud_upper", "precip_zero"],
+)
+def test_forecast_model_valid_cases(change):
+    MeteoForecastRow.model_validate({**REAL_FORECAST_ROW, **change})
+
+
+INVALID_FORECAST_CHANGES = [
+    ({"airTemperature": "7.9"}, "airTemperature"),
+    ({"cloudCover": 101}, "cloudCover"),
+    ({"totalPrecipitation": -0.1}, "totalPrecipitation"),
+    ({"forecastTimeUtc": "tomorrow"}, "forecastTimeUtc"),
+    ({"forecastTimeUtc": None}, "forecastTimeUtc"),
+]
+
+
+@pytest.mark.parametrize("change, field", INVALID_FORECAST_CHANGES)
+def test_forecast_model_invalid_cases(change, field):
+    with pytest.raises(ValidationError, match=field):
+        MeteoForecastRow.model_validate({**REAL_FORECAST_ROW, **change})
+
+
+def test_forecast_model_dump_renames_ts_and_ignores_extra_keys():
+    dumped = MeteoForecastRow.model_validate(
+        {**REAL_FORECAST_ROW, "foo": 1}
+    ).model_dump(by_alias=True)
+
+    assert dumped["ts_utc"] == datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
+    assert "forecastTimeUtc" not in dumped
+    assert "foo" not in dumped
