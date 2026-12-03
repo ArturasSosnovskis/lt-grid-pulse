@@ -13,6 +13,15 @@ def parse_iso(string_datetime: str) -> datetime:
     return parsed_datetime.astimezone(timezone.utc)
 
 
+def parse_iso_assume_utc(string_datetime: str) -> datetime:
+    """This function firstly checks datetime format and timezone availability and converts to UTC. Text without UTC treated as one,"""
+    dt = datetime.fromisoformat(string_datetime)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    else:
+        return dt.astimezone(timezone.utc)
+
+
 def to_vilnius(dt: datetime) -> datetime:
     """Checks if datetime is timezone aware and converts to Vilnius local time"""
 
