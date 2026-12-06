@@ -42,7 +42,7 @@ FROM   @doc.nodes('/GL_MarketDocument/TimeSeries/Period/Point') AS t(p);
 | In | `.env` | one line `ENTSOE_API_TOKEN=<uuid>`; `.env` stays out of git |
 | In | `GET https://web-api.tp.entsoe.eu/api?documentType=A65&processType=A16&outBiddingZone_Domain=10YLT-1001A0008Q&periodStart=202611162200&periodEnd=202611172200&securityToken=…` | HTTP 200, a `GL_MarketDocument` |
 | In | same, wrong token | **401** |
-| In | same, a future date | an `Acknowledgement_MarketDocument` with a "No matching data found" text (what HTTP status? Step 1) |
+| In | same, a future date | an error with an `Acknowledgement_MarketDocument` and a "No matching data found" text (check the status in Step 1) |
 | Out | local day **17 Nov** | `24 × (60 / resolution minutes)` rows: **96** if PT15M, **24** if PT60M (Step 1 tells you which); first `ts_utc` `2026-11-16 22:00+00:00` |
 | Out | local day **25 Oct** / **29 Mar** | 100 / 92 (PT15M) or 25 / 23 (PT60M) |
 | Out | `load_mw` | plausible Lithuanian load: roughly 900–2,000 MW |
@@ -192,7 +192,8 @@ Tests (read the fixture from disk, no network):
 |---|---|
 | fixture 17 Nov | 96 or 24 rows (Step 1); first `ts_utc` `2026-11-16 22:00+00:00`; last = 21:45 or 21:00; first `load_mw` = the first `<quantity>` in the file |
 | a tiny hand-written XML (same namespace, 1 period, 3 points, PT60M) | 3 rows, 1 hour apart |
-| (only if curveType is A03) 3 positions with position 2 left out | 3 rows, row 2 = row 1's value |
+| the same 3-hour period (`timeInterval` 3 hours long), position 2 left out (our data is `A03`) | 3 rows, row 2 = row 1's value |
+| the same 3-hour period, position 3 (the **last**) left out | 3 rows, row 3 = row 2's value |
 
 Commit.
 
@@ -213,7 +214,7 @@ The token is read inside the fetch, from the environment; missing → a clear er
 |---|---|
 | 25 Oct, full | 100 (or 25) good |
 | 29 Mar, full | 92 (or 23) good |
-| 17 Nov, one point missing | error naming the day and "95 of 96" (or "23 of 24") |
+| 17 Nov, the period ends 15 minutes early (`21:45Z`, 95 points) | error naming the day and "95 of 96" (a point left out *inside* a period is not a gap: `A03` fills it) |
 | 17 Nov, one `load_mw` = -5 | 1 quarantined, count check counts it (Day 6 rule) |
 | token variable not set | error mentioning `ENTSOE_API_TOKEN` |
 
