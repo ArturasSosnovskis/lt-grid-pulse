@@ -140,7 +140,7 @@ def get_entsoe_token() -> str:
 
 def fetch_entsoe_daily_data(day: date) -> bytes:
     """Return the ENTSO-E API CALL XML bytes for a single local day.
-    
+
     Raises ValueError if ENTSO-E returns an HTTP error. The message has only the
     status code and the day, not the URL, because the URL contains the token."""
     params = prepare_load_params(day)
@@ -155,3 +155,13 @@ def fetch_entsoe_daily_data(day: date) -> bytes:
         ) from None
 
     return response.content
+
+
+def ingest_load_day(
+    day: date,
+) -> tuple[list[dict[str, datetime | float]], list[QuarantinedRow]]:
+    """Fetch, parse and validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
+    xml = fetch_entsoe_daily_data(day)
+    rows = parse_entsoe_load_xml(xml=xml)
+    good, quarantined = validate_load_rows(day=day, data=rows)
+    return good, quarantined
