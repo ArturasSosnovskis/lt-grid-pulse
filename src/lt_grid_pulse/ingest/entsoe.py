@@ -1,6 +1,13 @@
+import json
 from lxml import etree
-from datetime import datetime, timedelta
-from lt_grid_pulse.utils.timez import parse_iso_assume_utc
+from datetime import datetime, timedelta, date
+from pydantic import ValidationError
+from lt_grid_pulse.utils.timez import (
+    parse_iso_assume_utc,
+    local_day_bounds_utc,
+    intervals_in_local_day,
+)
+from lt_grid_pulse.ingest.models import EntsoeLoadRow, QuarantinedRow
 
 ENTSOE_RESOLUTIONS = {
     "PT15M": 15,
@@ -58,3 +65,44 @@ def parse_entsoe_load_xml(xml: bytes) -> list[dict[str, datetime | float]]:
             output.append({"ts_utc": ts_utc, "load_mw": last_value})
 
     return output
+
+
+def validate_load_rows(
+        
+    day: date, data: list[dict[str, datetime | float]]
+) -> tuple[list[dict[str, datetime | float]], list[dict[str, QuarantinedRow]]]:
+    start_dt, end_dt = local_day_bounds_utc(day)
+    """Validate ENTSO-E one day's load rows; return (good_rows, quarantined_rows).
+
+    Rows outside the day are dropped. Bad rows are quarantined.
+    Raise ValueError if good + quarantined doesn't match the day's interval count.
+    """
+
+    validated = []
+    quarantined = []
+
+    for row in data:
+        if start_dt <= row["ts_utc"] < end_dt:
+            try:
+                validated_row = EntsoeLoadRow.model_validate(row).model_dump()
+                validated.append(validated_row)
+            except ValidationError as exc:
+                quarantined.append(
+                    QuarantinedRow(
+                        day=day,
+                        raw=json.dumps(row, default=str),
+                        reason="; ".join(
+                            f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
+                        ),
+                    )
+                )
+
+    validated_row_cnt = len(validated)
+    quarantined_row_cnt = len(quarantined)
+    overall_row_cnt = validated_row_cnt + quarantined_row_cnt
+    intervals_in_local_day_cnt = intervals_in_local_day(day)
+    if intervals_in_local_day_cnt != overall_row_cnt:
+        raise ValueError(
+            f"ENTSO-E data counts: for {day} expected {intervals_in_local_day_cnt} row counts, got {overall_row_cnt}."
+        )
+    return validated, quarantined
