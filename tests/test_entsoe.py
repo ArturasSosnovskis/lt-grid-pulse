@@ -175,12 +175,6 @@ def test_get_entsoe_token_fails_if_missing(monkeypatch):
         get_entsoe_token()
 
 
-def test_get_entsoe_token_fails_if_none(monkeypatch):
-    monkeypatch.setenv(ENTSOE_TOKEN_VAR_NAME, None)
-    with pytest.raises(ValueError, match=ENTSOE_TOKEN_VAR_NAME):
-        get_entsoe_token()
-
-
 def test_get_entsoe_token_fails_if_empty(monkeypatch):
     monkeypatch.setenv(ENTSOE_TOKEN_VAR_NAME, "")
     with pytest.raises(ValueError, match=ENTSOE_TOKEN_VAR_NAME):

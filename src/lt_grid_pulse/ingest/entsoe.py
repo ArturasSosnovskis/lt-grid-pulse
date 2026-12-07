@@ -1,8 +1,10 @@
 import os
 import json
+from httpx import HTTPStatusError
 from lxml import etree
 from datetime import datetime, timedelta, date
 from pydantic import ValidationError
+from lt_grid_pulse.utils.api_call_retry import get_with_retry
 from lt_grid_pulse.utils.timez import (
     parse_iso_assume_utc,
     local_day_bounds_utc,
@@ -134,3 +136,22 @@ def get_entsoe_token() -> str:
     if not token:
         raise ValueError(f"{ENTSOE_TOKEN_VAR_NAME} is not set or empty")
     return token
+
+
+def fetch_entsoe_daily_data(day: date) -> bytes:
+    """Return the ENTSO-E API CALL XML bytes for a single local day.
+    
+    Raises ValueError if ENTSO-E returns an HTTP error. The message has only the
+    status code and the day, not the URL, because the URL contains the token."""
+    params = prepare_load_params(day)
+    params["securityToken"] = get_entsoe_token()
+    try:
+        response = get_with_retry(
+            url=ENTSOE_BASE_URL, params=params, timeout=ENTSOE_CALL_TIMEOUT_S
+        )
+    except HTTPStatusError as exc:
+        raise ValueError(
+            f"ENTSO-E returned HTTP {exc.response.status_code} for {day}"
+        ) from None
+
+    return response.content
