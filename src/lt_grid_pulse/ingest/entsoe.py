@@ -68,16 +68,15 @@ def parse_entsoe_load_xml(xml: bytes) -> list[dict[str, datetime | float]]:
 
 
 def validate_load_rows(
-        
     day: date, data: list[dict[str, datetime | float]]
-) -> tuple[list[dict[str, datetime | float]], list[dict[str, QuarantinedRow]]]:
-    start_dt, end_dt = local_day_bounds_utc(day)
+) -> tuple[list[dict[str, datetime | float]], list[QuarantinedRow]]:
     """Validate ENTSO-E one day's load rows; return (good_rows, quarantined_rows).
 
     Rows outside the day are dropped. Bad rows are quarantined.
     Raise ValueError if good + quarantined doesn't match the day's interval count.
     """
 
+    start_dt, end_dt = local_day_bounds_utc(day)
     validated = []
     quarantined = []
 

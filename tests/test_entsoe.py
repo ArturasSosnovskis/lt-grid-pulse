@@ -1,7 +1,8 @@
 import pytest
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
-from lt_grid_pulse.ingest.entsoe import parse_entsoe_load_xml
+from lt_grid_pulse.ingest.entsoe import parse_entsoe_load_xml, validate_load_rows
+from lt_grid_pulse.utils.timez import local_day_bounds_utc
 
 xml_fixture = (
     Path(__file__).parent / "fixtures" / "entsoe_load_2026-11-17.xml"
@@ -78,3 +79,59 @@ def test_period_not_whole_number_of_steps_raises():
     xml = make_xml([("2026-11-16T22:00Z", "2026-11-16T22:20Z", [(1, 1000)])])
     with pytest.raises(ValueError, match="not a multiple"):
         parse_entsoe_load_xml(xml)
+
+
+def make_rows(start: datetime, count: int) -> list[dict[str, datetime | float]]:
+    rows = [
+        {"ts_utc": start + timedelta(minutes=15 * i), "load_mw": 1000.0}
+        for i in range(0, count)
+    ]
+
+    return rows
+
+
+def day_start(day: date) -> datetime:
+    """UTC start of a Vilnius day (22:00 or 21:00 UTC the day before)."""
+    return local_day_bounds_utc(day)[0]
+
+
+@pytest.mark.parametrize(
+    "day, count",
+    [
+        (date(2026, 11, 17), 96),  # normal day
+        (date(2026, 10, 25), 100),  # clocks go back: 25 hours
+        (date(2026, 3, 29), 92),  # clocks go forward: 23 hours
+    ],
+)
+def test_validate_load_rows_accepts_full_day(day, count):
+    good, quarantined = validate_load_rows(day, make_rows(day_start(day), count))
+    assert len(good) == count
+    assert quarantined == []
+    assert good[0] == {"ts_utc": day_start(day), "load_mw": 1000.0}
+
+
+def test_validate_load_rows_raises_on_incomplete_day():
+    day = date(2026, 11, 17)
+    with pytest.raises(ValueError, match="expected 96 .* got 95"):
+        validate_load_rows(day, make_rows(day_start(day), 95))
+
+
+def test_validate_load_rows_quarantines_bad_value():
+    day = date(2026, 11, 17)
+    rows = make_rows(day_start(day), 96)
+    rows[40]["load_mw"] = -5.0
+    good, quarantined = validate_load_rows(day, rows)
+    assert len(good) == 95
+    assert len(quarantined) == 1
+    assert quarantined[0].day == day
+    assert quarantined[0].reason.startswith("load_mw")
+    assert '"load_mw": -5.0' in quarantined[0].raw
+
+
+def test_validate_load_rows_drops_rows_outside_day():
+    day = date(2026, 11, 17)
+    rows = make_rows(day_start(day) - timedelta(minutes=15), 98)  # 1 before, 96 inside, 1 after
+    good, quarantined = validate_load_rows(day, rows)
+    assert len(good) == 96
+    assert quarantined == []
+    assert good[0]["ts_utc"] == day_start(day)
