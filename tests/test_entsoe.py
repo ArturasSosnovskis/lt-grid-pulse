@@ -1,7 +1,11 @@
 import pytest
 from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
-from lt_grid_pulse.ingest.entsoe import parse_entsoe_load_xml, validate_load_rows
+from lt_grid_pulse.ingest.entsoe import (
+    parse_entsoe_load_xml,
+    validate_load_rows,
+    prepare_load_params,
+)
 from lt_grid_pulse.utils.timez import local_day_bounds_utc
 
 xml_fixture = (
@@ -130,8 +134,29 @@ def test_validate_load_rows_quarantines_bad_value():
 
 def test_validate_load_rows_drops_rows_outside_day():
     day = date(2026, 11, 17)
-    rows = make_rows(day_start(day) - timedelta(minutes=15), 98)  # 1 before, 96 inside, 1 after
+    rows = make_rows(
+        day_start(day) - timedelta(minutes=15), 98
+    )  # 1 before, 96 inside, 1 after
     good, quarantined = validate_load_rows(day, rows)
     assert len(good) == 96
     assert quarantined == []
     assert good[0]["ts_utc"] == day_start(day)
+
+
+@pytest.mark.parametrize(
+    "day, expected_start_str, expected_end_str",
+    [
+        (date(2026, 11, 17), "202611162200", "202611172200"),
+        (date(2026, 10, 25), "202610242100", "202610252200"),
+        (date(2026, 3, 29), "202603282200", "202603292100"),
+    ],
+)
+def test_prepare_load_params_uses_utc_day_widow(
+    day, expected_start_str, expected_end_str
+):
+    params = prepare_load_params(day)
+    assert params["periodStart"] == expected_start_str
+    assert params["periodEnd"] == expected_end_str
+    assert "securityToken" not in params
+    assert params["documentType"] == "A65"
+    assert params["outBiddingZone_Domain"] == "10YLT-1001A0008Q"

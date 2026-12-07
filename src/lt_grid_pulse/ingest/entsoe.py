@@ -9,11 +9,18 @@ from lt_grid_pulse.utils.timez import (
 )
 from lt_grid_pulse.ingest.models import EntsoeLoadRow, QuarantinedRow
 
+# A65 = total load, A16 = realised (actual). Timeout: one day took ~7 s in testing.
 ENTSOE_RESOLUTIONS = {
     "PT15M": 15,
     "PT30M": 30,
     "PT60M": 60,
 }
+ENTSOE_BASE_URL = "https://web-api.tp.entsoe.eu/api"
+ENTSOE_LOAD_DOCUMENT_TYPE = "A65"
+ENTSOE_PROCESS_TYPE = "A16"
+ENTSOE_LT_ZONE = "10YLT-1001A0008Q"
+ENTSOE_TOKEN_VAR_NAME = "ENTSOE_API_TOKEN"
+ENTSOE_CALL_TIMEOUT_S = 30
 
 
 def parse_entsoe_load_xml(xml: bytes) -> list[dict[str, datetime | float]]:
@@ -105,3 +112,16 @@ def validate_load_rows(
             f"ENTSO-E data counts: for {day} expected {intervals_in_local_day_cnt} row counts, got {overall_row_cnt}."
         )
     return validated, quarantined
+
+
+def prepare_load_params(day: date) -> dict[str, str]:
+    """Query parameters for one Vilnius day of actual LT load (without the token)."""
+    period_start, period_end = local_day_bounds_utc(day)
+
+    return {
+        "documentType": ENTSOE_LOAD_DOCUMENT_TYPE,
+        "processType": ENTSOE_PROCESS_TYPE,
+        "outBiddingZone_Domain": ENTSOE_LT_ZONE,
+        "periodStart": period_start.strftime("%Y%m%d%H%M"),
+        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
+    }
