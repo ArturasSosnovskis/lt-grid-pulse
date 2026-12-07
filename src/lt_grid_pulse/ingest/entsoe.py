@@ -12,12 +12,13 @@ from lt_grid_pulse.utils.timez import (
 )
 from lt_grid_pulse.ingest.models import EntsoeLoadRow, QuarantinedRow
 
-# A65 = total load, A16 = realised (actual). Timeout: one day took ~7 s in testing.
 ENTSOE_RESOLUTIONS = {
     "PT15M": 15,
     "PT30M": 30,
     "PT60M": 60,
 }
+
+# A65 = total load, A16 = realised (actual). Timeout: one day took ~7 s in testing.
 ENTSOE_BASE_URL = "https://web-api.tp.entsoe.eu/api"
 ENTSOE_LOAD_DOCUMENT_TYPE = "A65"
 ENTSOE_PROCESS_TYPE = "A16"
@@ -83,15 +84,18 @@ def validate_load_rows(
     """Validate ENTSO-E one day's load rows; return (good_rows, quarantined_rows).
 
     Rows outside the day are dropped. Bad rows are quarantined.
-    Raise ValueError if good + quarantined doesn't match the day's interval count.
+    Raise ValueError if a timestamp appears more than once, or if good + quarantined
+    doesn't match the day's interval count.
     """
 
     start_dt, end_dt = local_day_bounds_utc(day)
     validated = []
     quarantined = []
+    in_window_ts = []
 
     for row in data:
         if start_dt <= row["ts_utc"] < end_dt:
+            in_window_ts.append(row["ts_utc"])
             try:
                 validated_row = EntsoeLoadRow.model_validate(row).model_dump()
                 validated.append(validated_row)
@@ -106,13 +110,19 @@ def validate_load_rows(
                     )
                 )
 
+    duplicate_cnt = len(in_window_ts) - len(set(in_window_ts))
+    if duplicate_cnt > 0:
+        raise ValueError(
+            f"ENTSO-E data for {day}: {duplicate_cnt} duplicate timestamp(s)."
+        )
+
     validated_row_cnt = len(validated)
     quarantined_row_cnt = len(quarantined)
     overall_row_cnt = validated_row_cnt + quarantined_row_cnt
     intervals_in_local_day_cnt = intervals_in_local_day(day)
     if intervals_in_local_day_cnt != overall_row_cnt:
         raise ValueError(
-            f"ENTSO-E data counts: for {day} expected {intervals_in_local_day_cnt} row counts, got {overall_row_cnt}."
+            f"ENTSO-E data counts: for {day} expected {intervals_in_local_day_cnt} rows, got {overall_row_cnt}."
         )
     return validated, quarantined
 
@@ -139,7 +149,7 @@ def get_entsoe_token() -> str:
 
 
 def fetch_entsoe_daily_data(day: date) -> bytes:
-    """Return the ENTSO-E API CALL XML bytes for a single local day.
+    """Return the ENTSO-E load XML bytes for one Vilnius day.
 
     Raises ValueError if ENTSO-E returns an HTTP error. The message has only the
     status code and the day, not the URL, because the URL contains the token."""

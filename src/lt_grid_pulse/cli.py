@@ -267,7 +267,7 @@ def entsoe_load(
         quarantine_out.unlink(
             missing_ok=True
         )  # remove a stale file from an earlier run
-    print("No rows quarantined")
+        print("No rows quarantined")
 
 
 @app.callback()

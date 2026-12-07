@@ -153,7 +153,7 @@ def test_validate_load_rows_drops_rows_outside_day():
         (date(2026, 3, 29), "202603282200", "202603292100"),
     ],
 )
-def test_prepare_load_params_uses_utc_day_widow(
+def test_prepare_load_params_uses_utc_day_window(
     day, expected_start_str, expected_end_str
 ):
     params = prepare_load_params(day)
@@ -179,3 +179,11 @@ def test_get_entsoe_token_fails_if_empty(monkeypatch):
     monkeypatch.setenv(ENTSOE_TOKEN_VAR_NAME, "")
     with pytest.raises(ValueError, match=ENTSOE_TOKEN_VAR_NAME):
         get_entsoe_token()
+
+
+def test_validate_load_rows_raises_on_duplicate_timestamps():
+    day = date(2026, 11, 17)
+    rows = make_rows(day_start(day), 96)
+    rows[50]["ts_utc"] = rows[49]["ts_utc"]  # still 96 rows, but one slot twice and one missing
+    with pytest.raises(ValueError, match="1 duplicate"):
+        validate_load_rows(day, rows)
