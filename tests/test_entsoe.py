@@ -5,6 +5,8 @@ from lt_grid_pulse.ingest.entsoe import (
     parse_entsoe_load_xml,
     validate_load_rows,
     prepare_load_params,
+    get_entsoe_token,
+    ENTSOE_TOKEN_VAR_NAME,
 )
 from lt_grid_pulse.utils.timez import local_day_bounds_utc
 
@@ -160,3 +162,26 @@ def test_prepare_load_params_uses_utc_day_widow(
     assert "securityToken" not in params
     assert params["documentType"] == "A65"
     assert params["outBiddingZone_Domain"] == "10YLT-1001A0008Q"
+
+
+def test_get_entsoe_token_returns_value(monkeypatch):
+    monkeypatch.setenv(ENTSOE_TOKEN_VAR_NAME, "test-token")
+    assert get_entsoe_token() == "test-token"
+
+
+def test_get_entsoe_token_fails_if_missing(monkeypatch):
+    monkeypatch.delenv(ENTSOE_TOKEN_VAR_NAME, raising=False)
+    with pytest.raises(ValueError, match=ENTSOE_TOKEN_VAR_NAME):
+        get_entsoe_token()
+
+
+def test_get_entsoe_token_fails_if_none(monkeypatch):
+    monkeypatch.setenv(ENTSOE_TOKEN_VAR_NAME, None)
+    with pytest.raises(ValueError, match=ENTSOE_TOKEN_VAR_NAME):
+        get_entsoe_token()
+
+
+def test_get_entsoe_token_fails_if_empty(monkeypatch):
+    monkeypatch.setenv(ENTSOE_TOKEN_VAR_NAME, "")
+    with pytest.raises(ValueError, match=ENTSOE_TOKEN_VAR_NAME):
+        get_entsoe_token()

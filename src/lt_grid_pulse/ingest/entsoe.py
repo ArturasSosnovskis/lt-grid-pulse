@@ -1,3 +1,4 @@
+import os
 import json
 from lxml import etree
 from datetime import datetime, timedelta, date
@@ -125,3 +126,11 @@ def prepare_load_params(day: date) -> dict[str, str]:
         "periodStart": period_start.strftime("%Y%m%d%H%M"),
         "periodEnd": period_end.strftime("%Y%m%d%H%M"),
     }
+
+
+def get_entsoe_token() -> str:
+    """Return the ENTSO-E token from the environment; raise ValueError if missing or empty"""
+    token = os.environ.get(ENTSOE_TOKEN_VAR_NAME)
+    if not token:
+        raise ValueError(f"{ENTSOE_TOKEN_VAR_NAME} is not set or empty")
+    return token
