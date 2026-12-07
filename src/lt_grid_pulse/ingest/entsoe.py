@@ -13,25 +13,48 @@ def parse_entsoe_load_xml(xml: bytes) -> list[dict[str, datetime | float]]:
     """Parse ENTSO-E received xml batch.
 
     Takes input as xml bytes, returns output rows as a list of dicts (utc timestamp, and float as MW values).
+    A03: a left-out position repeats the previous value, up to the period end.
+    Raises ValueError in two cases:
+    1) If the first position row is missing.
+    2) The period length is not a whole multiple of the resolution.
     """
-
     root = etree.fromstring(xml)
     ns = {"gl": root.nsmap.get(None)}
 
-    periods = root.findall(".//gl:Period", ns)
-
     output = []
 
-    for period in periods:
+    for period in root.findall(".//gl:Period", ns):
         start_text = period.find("gl:timeInterval/gl:start", ns).text
-        start_utc = parse_iso_assume_utc(start_text)
+        end_text = period.find("gl:timeInterval/gl:end", ns).text
+        start_dt_utc = parse_iso_assume_utc(start_text)
+        end_dt_utc = parse_iso_assume_utc(end_text)
+
         resolution = period.find("gl:resolution", ns).text
         resolution_m = ENTSOE_RESOLUTIONS[resolution]
-        points = period.findall("gl:Point", ns)
 
-        for point in points:
+        period_minutes = round((end_dt_utc - start_dt_utc).total_seconds() / 60)
+        if period_minutes % resolution_m != 0:
+            raise ValueError(
+                f"Period {start_text}-{end_text} is not a multiple of {resolution}"
+            )
+        n_positions = period_minutes // resolution_m
+
+        sent = {}
+        for point in period.findall("gl:Point", ns):
             position = int(point.find("gl:position", ns).text)
-            ts_utc = start_utc + timedelta(minutes=resolution_m * (position - 1))
-            quantity = float(point.find("gl:quantity", ns).text)
-            output.append({"ts_utc": ts_utc, "load_mw": quantity})
+            sent[position] = float(point.find("gl:quantity", ns).text)
+
+        if 1 not in sent:
+            raise ValueError(
+                f"Period starting {start_text}: position 1 missing, nothing to fill from"
+            )
+
+        last_value = None
+        for position in range(1, n_positions + 1):
+            if position in sent:
+                last_value = sent[position]
+            # else: A03 left this position out, so last_value (the previous one) carries forward
+            ts_utc = start_dt_utc + timedelta(minutes=resolution_m * (position - 1))
+            output.append({"ts_utc": ts_utc, "load_mw": last_value})
+
     return output
