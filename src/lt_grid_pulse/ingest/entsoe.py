@@ -1,0 +1,177 @@
+import os
+import json
+from httpx import HTTPStatusError
+from lxml import etree
+from datetime import datetime, timedelta, date
+from pydantic import ValidationError
+from lt_grid_pulse.utils.api_call_retry import get_with_retry
+from lt_grid_pulse.utils.timez import (
+    parse_iso_assume_utc,
+    local_day_bounds_utc,
+    intervals_in_local_day,
+)
+from lt_grid_pulse.ingest.models import EntsoeLoadRow, QuarantinedRow
+
+ENTSOE_RESOLUTIONS = {
+    "PT15M": 15,
+    "PT30M": 30,
+    "PT60M": 60,
+}
+
+# A65 = total load, A16 = realised (actual). Timeout: one day took ~7 s in testing.
+ENTSOE_BASE_URL = "https://web-api.tp.entsoe.eu/api"
+ENTSOE_LOAD_DOCUMENT_TYPE = "A65"
+ENTSOE_PROCESS_TYPE = "A16"
+ENTSOE_LT_ZONE = "10YLT-1001A0008Q"
+ENTSOE_TOKEN_VAR_NAME = "ENTSOE_API_TOKEN"
+ENTSOE_CALL_TIMEOUT_S = 30
+
+
+def parse_entsoe_load_xml(xml: bytes) -> list[dict[str, datetime | float]]:
+    """Parse ENTSO-E received xml batch.
+
+    Takes input as xml bytes, returns output rows as a list of dicts (utc timestamp, and float as MW values).
+    A03: a left-out position repeats the previous value, up to the period end.
+    Raises ValueError in two cases:
+    1) If the first position row is missing.
+    2) The period length is not a whole multiple of the resolution.
+    """
+    root = etree.fromstring(xml)
+    ns = {"gl": root.nsmap.get(None)}
+
+    output = []
+
+    for period in root.findall(".//gl:Period", ns):
+        start_text = period.find("gl:timeInterval/gl:start", ns).text
+        end_text = period.find("gl:timeInterval/gl:end", ns).text
+        start_dt_utc = parse_iso_assume_utc(start_text)
+        end_dt_utc = parse_iso_assume_utc(end_text)
+
+        resolution = period.find("gl:resolution", ns).text
+        resolution_m = ENTSOE_RESOLUTIONS[resolution]
+
+        period_minutes = round((end_dt_utc - start_dt_utc).total_seconds() / 60)
+        if period_minutes % resolution_m != 0:
+            raise ValueError(
+                f"Period {start_text}-{end_text} is not a multiple of {resolution}"
+            )
+        n_positions = period_minutes // resolution_m
+
+        sent = {}
+        for point in period.findall("gl:Point", ns):
+            position = int(point.find("gl:position", ns).text)
+            sent[position] = float(point.find("gl:quantity", ns).text)
+
+        if 1 not in sent:
+            raise ValueError(
+                f"Period starting {start_text}: position 1 missing, nothing to fill from"
+            )
+
+        last_value = None
+        for position in range(1, n_positions + 1):
+            if position in sent:
+                last_value = sent[position]
+            # else: A03 left this position out, so last_value (the previous one) carries forward
+            ts_utc = start_dt_utc + timedelta(minutes=resolution_m * (position - 1))
+            output.append({"ts_utc": ts_utc, "load_mw": last_value})
+
+    return output
+
+
+def validate_load_rows(
+    day: date, data: list[dict[str, datetime | float]]
+) -> tuple[list[dict[str, datetime | float]], list[QuarantinedRow]]:
+    """Validate ENTSO-E one day's load rows; return (good_rows, quarantined_rows).
+
+    Rows outside the day are dropped. Bad rows are quarantined.
+    Raise ValueError if a timestamp appears more than once, or if good + quarantined
+    doesn't match the day's interval count.
+    """
+
+    start_dt, end_dt = local_day_bounds_utc(day)
+    validated = []
+    quarantined = []
+    in_window_ts = []
+
+    for row in data:
+        if start_dt <= row["ts_utc"] < end_dt:
+            in_window_ts.append(row["ts_utc"])
+            try:
+                validated_row = EntsoeLoadRow.model_validate(row).model_dump()
+                validated.append(validated_row)
+            except ValidationError as exc:
+                quarantined.append(
+                    QuarantinedRow(
+                        day=day,
+                        raw=json.dumps(row, default=str),
+                        reason="; ".join(
+                            f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
+                        ),
+                    )
+                )
+
+    duplicate_cnt = len(in_window_ts) - len(set(in_window_ts))
+    if duplicate_cnt > 0:
+        raise ValueError(
+            f"ENTSO-E data for {day}: {duplicate_cnt} duplicate timestamp(s)."
+        )
+
+    validated_row_cnt = len(validated)
+    quarantined_row_cnt = len(quarantined)
+    overall_row_cnt = validated_row_cnt + quarantined_row_cnt
+    intervals_in_local_day_cnt = intervals_in_local_day(day)
+    if intervals_in_local_day_cnt != overall_row_cnt:
+        raise ValueError(
+            f"ENTSO-E data counts: for {day} expected {intervals_in_local_day_cnt} rows, got {overall_row_cnt}."
+        )
+    return validated, quarantined
+
+
+def prepare_load_params(day: date) -> dict[str, str]:
+    """Query parameters for one Vilnius day of actual LT load (without the token)."""
+    period_start, period_end = local_day_bounds_utc(day)
+
+    return {
+        "documentType": ENTSOE_LOAD_DOCUMENT_TYPE,
+        "processType": ENTSOE_PROCESS_TYPE,
+        "outBiddingZone_Domain": ENTSOE_LT_ZONE,
+        "periodStart": period_start.strftime("%Y%m%d%H%M"),
+        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
+    }
+
+
+def get_entsoe_token() -> str:
+    """Return the ENTSO-E token from the environment; raise ValueError if missing or empty"""
+    token = os.environ.get(ENTSOE_TOKEN_VAR_NAME)
+    if not token:
+        raise ValueError(f"{ENTSOE_TOKEN_VAR_NAME} is not set or empty")
+    return token
+
+
+def fetch_entsoe_daily_data(day: date) -> bytes:
+    """Return the ENTSO-E load XML bytes for one Vilnius day.
+
+    Raises ValueError if ENTSO-E returns an HTTP error. The message has only the
+    status code and the day, not the URL, because the URL contains the token."""
+    params = prepare_load_params(day)
+    params["securityToken"] = get_entsoe_token()
+    try:
+        response = get_with_retry(
+            url=ENTSOE_BASE_URL, params=params, timeout=ENTSOE_CALL_TIMEOUT_S
+        )
+    except HTTPStatusError as exc:
+        raise ValueError(
+            f"ENTSO-E returned HTTP {exc.response.status_code} for {day}"
+        ) from None
+
+    return response.content
+
+
+def ingest_load_day(
+    day: date,
+) -> tuple[list[dict[str, datetime | float]], list[QuarantinedRow]]:
+    """Fetch, parse and validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
+    xml = fetch_entsoe_daily_data(day)
+    rows = parse_entsoe_load_xml(xml=xml)
+    good, quarantined = validate_load_rows(day=day, data=rows)
+    return good, quarantined

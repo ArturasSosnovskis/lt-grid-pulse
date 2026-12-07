@@ -42,7 +42,7 @@ FROM   @doc.nodes('/GL_MarketDocument/TimeSeries/Period/Point') AS t(p);
 | In | `.env` | one line `ENTSOE_API_TOKEN=<uuid>`; `.env` stays out of git |
 | In | `GET https://web-api.tp.entsoe.eu/api?documentType=A65&processType=A16&outBiddingZone_Domain=10YLT-1001A0008Q&periodStart=202611162200&periodEnd=202611172200&securityToken=…` | HTTP 200, a `GL_MarketDocument` |
 | In | same, wrong token | **401** |
-| In | same, a future date | an `Acknowledgement_MarketDocument` with a "No matching data found" text (what HTTP status? Step 1) |
+| In | same, a future date | an error with an `Acknowledgement_MarketDocument` and a "No matching data found" text (check the status in Step 1) |
 | Out | local day **17 Nov** | `24 × (60 / resolution minutes)` rows: **96** if PT15M, **24** if PT60M (Step 1 tells you which); first `ts_utc` `2026-11-16 22:00+00:00` |
 | Out | local day **25 Oct** / **29 Mar** | 100 / 92 (PT15M) or 25 / 23 (PT60M) |
 | Out | `load_mw` | plausible Lithuanian load: roughly 900–2,000 MW |
@@ -99,7 +99,8 @@ credential object, not a password typed into the procedure.
 **Needs:** `import os` (stdlib). `os.environ["NAME"]` raises `KeyError` if missing; `os.environ.get("NAME")` gives `None`.
 ```python
 import os
-os.environ.get("HOME")        # '/home/art'  (not today's variable, just how it looks)
+
+os.environ.get("HOME")  # '/home/art'  (not today's variable, just how it looks)
 ```
 Trap: the token goes in the URL, so **tracebacks and httpx error messages print it**. Don't paste those into a PR,
 an issue or a chat without cutting the token out.
@@ -172,8 +173,8 @@ from lxml import etree
 xml = b'<shop xmlns="urn:x"><book><title>SQL</title><price>9.5</price></book></shop>'
 root = etree.fromstring(xml)
 ns = {"s": "urn:x"}
-root.find("s:book/s:title", ns).text          # 'SQL'
-root.find("book/title")                       # None: no namespace given
+root.find("s:book/s:title", ns).text  # 'SQL'
+root.find("book/title")  # None: no namespace given
 ```
 Small hints: take the namespace from the root instead of copying the long URI; parse the resolution string
 into minutes once; positions start at 1. Bytes vs text: lxml wants the response **bytes** (with an XML encoding
@@ -192,32 +193,41 @@ Tests (read the fixture from disk, no network):
 |---|---|
 | fixture 17 Nov | 96 or 24 rows (Step 1); first `ts_utc` `2026-11-16 22:00+00:00`; last = 21:45 or 21:00; first `load_mw` = the first `<quantity>` in the file |
 | a tiny hand-written XML (same namespace, 1 period, 3 points, PT60M) | 3 rows, 1 hour apart |
-| (only if curveType is A03) 3 positions with position 2 left out | 3 rows, row 2 = row 1's value |
+| the same 3-hour period (`timeInterval` 3 hours long), position 2 left out (our data is `A03`) | 3 rows, row 2 = row 1's value |
+| the same 3-hour period, position 3 (the **last**) left out | 3 rows, row 3 = row 2's value |
 
 Commit.
 
 ## Step 3: one local day (coding: what only)
 
-### Know first: nothing new
-Same shape as Elering Day 3 + Day 6: build the parameters from `local_day_bounds_utc` (**format** them as
-`yyyyMMddHHmm`, Day 3 lesson: string only at the door), call `get_with_retry` with the base URL and params,
-parse, validate with a new model, check the count with `intervals_in_local_day` (its `minutes` parameter).
-The token is read inside the fetch, from the environment; missing → a clear error naming the variable.
+### Know first: nothing new, plus three traps
+Same shape as Elering (Day 3 + Day 6): a fetch that only fetches, a validate-and-check function tested on fake
+rows, and a thin day function that chains fetch → parse → validate. New today:
+- **Time format at the door:** ENTSO-E wants `yyyyMMddHHmm` UTC strings (`202611162200`); inside, aware datetimes.
+- **Timeout:** the real call took 7.1 s; `get_with_retry`'s default is 2 s → pass about 30 s for ENTSO-E.
+- **Token in error messages:** an `httpx.HTTPStatusError` message contains the full URL, token included. The fetch
+  catches it and raises its own error (status code + day, no URL); `raise ... from None` hides the original.
+- **Quarantine `raw`:** `json.dumps` can't serialise a `datetime` → `TypeError`. Give it a fallback for unknown types.
+- **Token missing** → a clear error naming `ENTSOE_API_TOKEN`. Tested with pytest's `monkeypatch.delenv`.
 
 ### Do
-1. A model `EntsoeLoadRow` in `models.py` (strict, bounds as constants).
-2. A fetch function for one local day (bytes back), and a day function: fetch → parse → validate → count → `(good, quarantined)`.
-3. Tests on fake rows / fake XML, no network:
+| Sub-step | What | Tests (no network) |
+|---|---|---|
+| 3a | `EntsoeLoadRow` in `models.py`: strict, `ts_utc` aware, `load_mw` 0…5,000 as named constants | boundaries: 0 / 5000 ok, -0.1 / 5000.1 rejected, naive ts rejected |
+| 3b | validate + check for one day: rows outside the day dropped, bad rows quarantined, good + quarantined = `intervals_in_local_day(day)` | table below |
+| 3c | fetch one day → bytes: token from env, params, timeout 30 s, errors without the token | token not set → error naming the variable |
+| 3d | day function: fetch → parse → 3b → `(good, quarantined)` | real run for 17 Nov → 96 good, 0 quarantined |
 
-| Case | Expected |
+| 3b case | Expected |
 |---|---|
-| 25 Oct, full | 100 (or 25) good |
-| 29 Mar, full | 92 (or 23) good |
-| 17 Nov, one point missing | error naming the day and "95 of 96" (or "23 of 24") |
-| 17 Nov, one `load_mw` = -5 | 1 quarantined, count check counts it (Day 6 rule) |
-| token variable not set | error mentioning `ENTSOE_API_TOKEN` |
+| 17 Nov, 96 good rows | 96 good, 0 quarantined |
+| 25 Oct, full | 100 good |
+| 29 Mar, full | 92 good |
+| 17 Nov, 95 rows (last one missing) | error naming the day and the counts (95 vs 96) |
+| 17 Nov, one `load_mw` = -5 | 95 good, 1 quarantined, no count error (Day 6 rule) |
+| 17 Nov, 96 rows + 1 row at 22:00 on 17 Nov UTC (next local day) | 96 good: the extra row is dropped, not quarantined |
 
-4. Real check: `uv run --env-file .env python -c "…"` for 17 Nov → expected count. Commit.
+Commit after 3b and after 3d.
 
 ## Step 4: CLI (coding: what only)
 

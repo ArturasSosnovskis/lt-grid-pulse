@@ -1,7 +1,12 @@
 import pytest
 from datetime import datetime, timezone
 from pydantic import ValidationError
-from lt_grid_pulse.ingest.models import EleringRawRow, MeteoRawRow, MeteoForecastRow
+from lt_grid_pulse.ingest.models import (
+    EleringRawRow,
+    MeteoRawRow,
+    MeteoForecastRow,
+    EntsoeLoadRow,
+)
 
 
 # ELERING MODEL TESTS
@@ -221,3 +226,46 @@ def test_forecast_model_dump_renames_ts_and_ignores_extra_keys():
     assert dumped["ts_utc"] == datetime(2026, 12, 2, 17, 0, tzinfo=timezone.utc)
     assert "forecastTimeUtc" not in dumped
     assert "foo" not in dumped
+
+
+# ENTSO-E MODEL TESTS
+TS = datetime(2026, 11, 16, 22, 0, tzinfo=timezone.utc)
+
+ENTSOE_VALID_ROWS = [
+    # (row, expected load_mw)
+    (
+        {"ts_utc": TS, "load_mw": 1404.77437},
+        1404.77437,
+    ),  # a real value from the fixture
+    ({"ts_utc": TS, "load_mw": 0.0}, 0.0),  # lower bound, included
+    ({"ts_utc": TS, "load_mw": 5000.0}, 5000.0),  # upper bound, included
+    ({"ts_utc": TS, "load_mw": 1400}, 1400.0),  # int is accepted and becomes float
+]
+
+
+@pytest.mark.parametrize("parsed_row, expected_result", ENTSOE_VALID_ROWS)
+def test_entsoe_load_model_accepts_valid_rows(parsed_row, expected_result):
+    row = EntsoeLoadRow.model_validate(parsed_row)
+    assert row.ts_utc == TS
+    assert row.load_mw == expected_result
+    assert isinstance(row.load_mw, float)
+
+
+ENTSOE_INVALID_ROWS = [
+    # load_mw checks
+    {"ts_utc": TS, "load_mw": -0.1},  # just below the lower bound
+    {"ts_utc": TS, "load_mw": 5000.1},  # just above the upper bound
+    {"ts_utc": TS, "load_mw": None},  # missing value
+    {"ts_utc": TS, "load_mw": "1404.77"},  # string: strict mode rejects it
+    {"ts_utc": TS},  # field absent
+    # ts_utc checks
+    {"ts_utc": datetime(2026, 11, 16, 22, 0), "load_mw": 1404.77},  # naive datetime
+    {"ts_utc": "2026-11-16T22:00Z", "load_mw": 1404.77},  # string: strict, no converter
+    {"load_mw": 1404.77},  # field absent
+]
+
+
+@pytest.mark.parametrize("invalid_row", ENTSOE_INVALID_ROWS)
+def test_entsoe_load_model_rejects_invalid_rows(invalid_row):
+    with pytest.raises(ValidationError):
+        EntsoeLoadRow.model_validate(invalid_row)

@@ -116,3 +116,15 @@ class MeteoForecastRow(BaseModel):
             return parse_iso_assume_utc(value)
         else:
             return value
+
+
+# Sanity limits ENTSO-E electrical grid load for Lithuania, manual choice.
+ENTSOE_MW_LOAD_LOWER_BOUND = 0
+ENTSOE_MW_LOAD_UPPER_BOUND = 5000
+
+
+class EntsoeLoadRow(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    ts_utc: AwareDatetime
+    load_mw: float = Field(ge=ENTSOE_MW_LOAD_LOWER_BOUND, le=ENTSOE_MW_LOAD_UPPER_BOUND)

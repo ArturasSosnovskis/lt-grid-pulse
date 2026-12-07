@@ -2,9 +2,8 @@
 
 A data pipeline for the Lithuanian power grid: it ingests day-ahead electricity prices, grid load and generation, and weather data, models them with dbt into a star schema, and serves them on a dashboard.
 
-**Status: v0.1 + weather.** The Elering price ingest and the meteo.lt weather ingest (observations and
-forecasts) run from the command line and write Parquet. More sources, orchestration and modelling come in
-later versions.
+**Status: v0.1 + weather + grid load.** The Elering price ingest, the meteo.lt weather ingest (observations and
+forecasts) and ENTSO-E actual load run from the command line and write Parquet.
 
 
 ## Data sources
@@ -13,7 +12,7 @@ later versions.
 |---|---|---|
 | [Elering API](https://dashboard.elering.ee/assets/api-doc.html) | LT day-ahead prices, 15-minute intervals | ✅ v0.1 |
 | [api.meteo.lt](https://api.meteo.lt/) | hourly weather observations (5 stations), long-term forecasts (5 cities) | ✅ |
-
+| [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/) | LT actual total load, 15-minute intervals (token required) | ✅ |
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you if needed).
@@ -24,7 +23,39 @@ cd lt-grid-pulse
 uv sync          # creates .venv and installs all dependencies
 ```
 
+For ENTSO-E data you also need a free API token:
+[request one](https://transparencyplatform.zendesk.com/hc/en-us/articles/12845911031188-How-to-get-security-token),
+then put it in `.env` in the project root (git-ignored, never commit it):
+
+```bash
+ENTSOE_API_TOKEN=your-token-here
+```
+
 ## Usage
+
+### Grid load (ENTSO-E)
+
+Fetch Lithuania's total load for a range of Vilnius local days.
+```bash
+uv run --env-file .env lt-grid-pulse entsoe-load --start 2026-10-01 --end 2026-10-31 --out data/raw/entsoe_load_2026-10.parquet
+```
+Same options as `elering` (`--start`, `--end` included, `--out`).
+One request per day; each takes about 7 seconds, so a month takes about 3.5 minutes.
+
+Output, one row per 15-minute interval:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `ts_utc` | timestamp, UTC | start of the interval |
+| `load_mw` | float | average load in the interval, MW |
+
+Rows per local day: 96, 92 on the spring clock change, 100 on the autumn one. October 2026 gives 2,980 rows.
+
+- ENTSO-E leaves a data point out when its value equals the previous one; the parser fills it with the previous value.
+- Rows with `load_mw` outside 0…5,000 MW go to `<out name>_quarantine.parquet`, as for Elering.
+- A day that is incomplete or not yet published (a future day) stops the run; no file is written.
+- HTTP errors report only the status code and the day: the request URL contains the token, so it's never printed.
+
 
 ### Elering prices
 
@@ -141,6 +172,7 @@ src/lt_grid_pulse/
 ├── cli.py           # command-line entry point (typer)
 ├── ingest/
 │   ├── elering.py   # Elering client: fetch, filter, completeness check
+│   ├── entsoe.py    # ENTSO-E client: XML parsing, one-day fetch and validation
 │   ├── meteo.py     # meteo.lt client: stations, observations, forecasts
 │   └── models.py    # pydantic row models + quarantine row, sanity bounds
 └── utils/
