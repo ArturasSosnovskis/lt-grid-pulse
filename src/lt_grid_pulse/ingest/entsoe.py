@@ -18,13 +18,37 @@ ENTSOE_RESOLUTIONS = {
     "PT60M": 60,
 }
 
-# A65 = total load, A16 = realised (actual). Timeout: one day took ~7 s in testing.
+
 ENTSOE_BASE_URL = "https://web-api.tp.entsoe.eu/api"
-ENTSOE_LOAD_DOCUMENT_TYPE = "A65"
+ENTSOE_TOKEN_VAR_NAME = "ENTSOE_API_TOKEN"
+# A16 = realised load
 ENTSOE_PROCESS_TYPE = "A16"
 ENTSOE_LT_ZONE = "10YLT-1001A0008Q"
-ENTSOE_TOKEN_VAR_NAME = "ENTSOE_API_TOKEN"
+# Timeout: worst case scenarion can take around 20-25s (found out in testing).
 ENTSOE_CALL_TIMEOUT_S = 30
+
+# ENTSO-E Load source constants
+# A65 = total load
+ENTSOE_LOAD_DOCUMENT_TYPE = "A65"
+
+# ENTSO-E Generation source constants
+ENTSOE_GENERATION_DOCUMENT_TYPE = "A75"
+
+# ENTSO-E Flows source constants
+ENTSOE_FLOWS_DOCUMENT_TYPE = "A11"
+# Neighbouring zones (EIC codes) with a physical link to LT.
+ENTSOE_LV_ZONE = "10YLV-1001A00074"
+ENTSOE_PL_ZONE = "10YPL-AREA-----S"
+ENTSOE_SE4_ZONE = "10Y1001A1001A47J"
+# One request per direction: (from zone = out_Domain, to zone = in_Domain).
+ENTSOE_FLOW_DIRECTIONS = [
+    (ENTSOE_LT_ZONE, ENTSOE_LV_ZONE),
+    (ENTSOE_LT_ZONE, ENTSOE_PL_ZONE),
+    (ENTSOE_LT_ZONE, ENTSOE_SE4_ZONE),
+    (ENTSOE_LV_ZONE, ENTSOE_LT_ZONE),
+    (ENTSOE_PL_ZONE, ENTSOE_LT_ZONE),
+    (ENTSOE_SE4_ZONE, ENTSOE_LT_ZONE),
+]
 
 
 def xml_single_element_to_text(
@@ -173,13 +197,26 @@ def validate_load_rows(
 
 
 def prepare_load_params(day: date) -> dict[str, str]:
-    """Query parameters for one Vilnius day of actual LT load (without the token)."""
+    """Query parameters for one Vilnius day of actual LT electricity load (without the token)."""
     period_start, period_end = local_day_bounds_utc(day)
 
     return {
         "documentType": ENTSOE_LOAD_DOCUMENT_TYPE,
         "processType": ENTSOE_PROCESS_TYPE,
         "outBiddingZone_Domain": ENTSOE_LT_ZONE,
+        "periodStart": period_start.strftime("%Y%m%d%H%M"),
+        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
+    }
+
+
+def prepare_generation_params(day: date) -> dict[str, str]:
+    """Query parameters for one Vilnius day of actual LT electricity generation (without the token)."""
+    period_start, period_end = local_day_bounds_utc(day)
+
+    return {
+        "documentType": ENTSOE_GENERATION_DOCUMENT_TYPE,
+        "processType": ENTSOE_PROCESS_TYPE,
+        "in_Domain": ENTSOE_LT_ZONE,
         "periodStart": period_start.strftime("%Y%m%d%H%M"),
         "periodEnd": period_end.strftime("%Y%m%d%H%M"),
     }
@@ -193,16 +230,27 @@ def get_entsoe_token() -> str:
     return token
 
 
-def fetch_entsoe_daily_data(day: date) -> bytes:
-    """Return the ENTSO-E load XML bytes for one Vilnius day.
+def prepare_entsoe_params(day: date, source: str, flow=None) -> dict[str, str]:
+    """Collect ENTSO-E params for requested source (and day). No token"""
+    if source == "load":
+        params = prepare_load_params(day)
+    elif source == "generation":
+        params = prepare_generation_params(day)
+    else:
+        raise ValueError(f"Unknown source: {source}")
+
+    return params
+
+
+def fetch_entsoe_daily_data(day: date, params: dict[str, str]) -> bytes:
+    """Return the ENTSO-E XML bytes for one Vilnius day for specified source.
 
     Raises ValueError if ENTSO-E returns an HTTP error. The message has only the
     status code and the day, not the URL, because the URL contains the token."""
-    params = prepare_load_params(day)
-    params["securityToken"] = get_entsoe_token()
+    params_w_token = {**params, "securityToken": get_entsoe_token()}
     try:
         response = get_with_retry(
-            url=ENTSOE_BASE_URL, params=params, timeout=ENTSOE_CALL_TIMEOUT_S
+            url=ENTSOE_BASE_URL, params=params_w_token, timeout=ENTSOE_CALL_TIMEOUT_S
         )
     except HTTPStatusError as exc:
         raise ValueError(
@@ -215,8 +263,8 @@ def fetch_entsoe_daily_data(day: date) -> bytes:
 def ingest_load_day(
     day: date,
 ) -> tuple[list[dict[str, datetime | float]], list[QuarantinedRow]]:
-    """Fetch, parse, remap validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
-    xml = fetch_entsoe_daily_data(day)
+    """Fetch, parse, remap and validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
+    xml = fetch_entsoe_daily_data(day, params=prepare_entsoe_params(day, "load"))
     rows = parse_entsoe_xml(xml=xml)
     renamed_rows = rename_entsoe_load(rows)
     good, quarantined = validate_load_rows(day=day, data=renamed_rows)
