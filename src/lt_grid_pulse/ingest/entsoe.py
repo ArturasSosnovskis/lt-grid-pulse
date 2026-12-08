@@ -27,7 +27,17 @@ ENTSOE_TOKEN_VAR_NAME = "ENTSOE_API_TOKEN"
 ENTSOE_CALL_TIMEOUT_S = 30
 
 
-def parse_entsoe_load_xml(xml: bytes) -> list[dict[str, datetime | float]]:
+def xml_single_element_to_text(
+    el: etree._Element, path: str, ns: dict[str, str]
+) -> str | None:
+    """Find first child at path and return it's text if available, else return None."""
+    element = el.find(path, ns)
+    return element.text if element is not None else None
+
+
+def parse_entsoe_xml(
+    xml: bytes,
+) -> list[dict[str, datetime | float | str | None]]:
     """Parse ENTSO-E received xml batch.
 
     Takes input as xml bytes, returns output rows as a list of dicts (utc timestamp, and float as MW values).
@@ -41,41 +51,76 @@ def parse_entsoe_load_xml(xml: bytes) -> list[dict[str, datetime | float]]:
 
     output = []
 
-    for period in root.findall(".//gl:Period", ns):
-        start_text = period.find("gl:timeInterval/gl:start", ns).text
-        end_text = period.find("gl:timeInterval/gl:end", ns).text
-        start_dt_utc = parse_iso_assume_utc(start_text)
-        end_dt_utc = parse_iso_assume_utc(end_text)
+    for timeseries in root.findall(".//gl:TimeSeries", ns):
 
-        resolution = period.find("gl:resolution", ns).text
-        resolution_m = ENTSOE_RESOLUTIONS[resolution]
+        psr_type = xml_single_element_to_text(
+            timeseries, "gl:MktPSRType/gl:psrType", ns
+        )
 
-        period_minutes = round((end_dt_utc - start_dt_utc).total_seconds() / 60)
-        if period_minutes % resolution_m != 0:
-            raise ValueError(
-                f"Period {start_text}-{end_text} is not a multiple of {resolution}"
-            )
-        n_positions = period_minutes // resolution_m
+        in_bidding_zone = xml_single_element_to_text(
+            timeseries, "gl:inBiddingZone_Domain.mRID", ns
+        )
+        in_flow = xml_single_element_to_text(timeseries, "gl:in_Domain.mRID", ns)
 
-        sent = {}
-        for point in period.findall("gl:Point", ns):
-            position = int(point.find("gl:position", ns).text)
-            sent[position] = float(point.find("gl:quantity", ns).text)
+        in_domain = in_bidding_zone if in_bidding_zone is not None else in_flow
 
-        if 1 not in sent:
-            raise ValueError(
-                f"Period starting {start_text}: position 1 missing, nothing to fill from"
-            )
+        out_bidding_zone = xml_single_element_to_text(
+            timeseries, "gl:outBiddingZone_Domain.mRID", ns
+        )
+        out_flow = xml_single_element_to_text(timeseries, "gl:out_Domain.mRID", ns)
 
-        last_value = None
-        for position in range(1, n_positions + 1):
-            if position in sent:
-                last_value = sent[position]
-            # else: A03 left this position out, so last_value (the previous one) carries forward
-            ts_utc = start_dt_utc + timedelta(minutes=resolution_m * (position - 1))
-            output.append({"ts_utc": ts_utc, "load_mw": last_value})
+        out_domain = out_bidding_zone if out_bidding_zone is not None else out_flow
 
+        for period in timeseries.findall("gl:Period", ns):
+            start_text = period.find("gl:timeInterval/gl:start", ns).text
+            end_text = period.find("gl:timeInterval/gl:end", ns).text
+            start_dt_utc = parse_iso_assume_utc(start_text)
+            end_dt_utc = parse_iso_assume_utc(end_text)
+
+            resolution = period.find("gl:resolution", ns).text
+            resolution_m = ENTSOE_RESOLUTIONS[resolution]
+
+            period_minutes = round((end_dt_utc - start_dt_utc).total_seconds() / 60)
+            if period_minutes % resolution_m != 0:
+                raise ValueError(
+                    f"Period {start_text}-{end_text} is not a multiple of {resolution}"
+                )
+            n_positions = period_minutes // resolution_m
+
+            sent = {}
+            for point in period.findall("gl:Point", ns):
+                position = int(point.find("gl:position", ns).text)
+                sent[position] = float(point.find("gl:quantity", ns).text)
+
+            if 1 not in sent:
+                raise ValueError(
+                    f"Period starting {start_text}: position 1 missing, nothing to fill from"
+                )
+
+            last_value = None
+            for position in range(1, n_positions + 1):
+                if position in sent:
+                    last_value = sent[position]
+                # else: A03 left this position out, so last_value (the previous one) carries forward
+                ts_utc = start_dt_utc + timedelta(minutes=resolution_m * (position - 1))
+                output.append(
+                    {
+                        "ts_utc": ts_utc,
+                        "psr_type": psr_type,
+                        "in_domain": in_domain,
+                        "out_domain": out_domain,
+                        "quantity_mw": last_value,
+                    }
+                )
     return output
+
+
+def rename_entsoe_load(
+    data: list[dict[str, datetime | float | str | None]],
+) -> list[dict[str, datetime | float]]:
+    """Select only needed attributes of ENTSO-E common output and align naming to fit the ENTSO-E load row model."""
+
+    return [{"ts_utc": row["ts_utc"], "load_mw": row["quantity_mw"]} for row in data]
 
 
 def validate_load_rows(
@@ -170,8 +215,9 @@ def fetch_entsoe_daily_data(day: date) -> bytes:
 def ingest_load_day(
     day: date,
 ) -> tuple[list[dict[str, datetime | float]], list[QuarantinedRow]]:
-    """Fetch, parse and validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
+    """Fetch, parse, remap validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
     xml = fetch_entsoe_daily_data(day)
-    rows = parse_entsoe_load_xml(xml=xml)
-    good, quarantined = validate_load_rows(day=day, data=rows)
+    rows = parse_entsoe_xml(xml=xml)
+    renamed_rows = rename_entsoe_load(rows)
+    good, quarantined = validate_load_rows(day=day, data=renamed_rows)
     return good, quarantined
