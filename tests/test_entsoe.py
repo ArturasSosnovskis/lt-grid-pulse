@@ -6,8 +6,12 @@ from lt_grid_pulse.ingest.entsoe import (
     validate_load_rows,
     validate_generation_rows,
     prepare_load_params,
+    prepare_generation_params,
+    prepare_flows_params,
     get_entsoe_token,
     ENTSOE_TOKEN_VAR_NAME,
+    ENTSOE_LT_ZONE,
+    ENTSOE_LV_ZONE, 
 )
 from lt_grid_pulse.utils.timez import local_day_bounds_utc
 
@@ -193,7 +197,7 @@ def test_validate_generation_rows_raises_on_duplicate_key():
         (date(2026, 3, 29), "202603282200", "202603292100"),
     ],
 )
-def test_prepare_load_params_uses_utc_day_window(
+def test_prepare_load_params_accepts_valid_input(
     day, expected_start_str, expected_end_str
 ):
     params = prepare_load_params(day)
@@ -201,7 +205,46 @@ def test_prepare_load_params_uses_utc_day_window(
     assert params["periodEnd"] == expected_end_str
     assert "securityToken" not in params
     assert params["documentType"] == "A65"
+    assert params["processType"] == "A16"
     assert params["outBiddingZone_Domain"] == "10YLT-1001A0008Q"
+
+
+@pytest.mark.parametrize(
+    "day, expected_start_str, expected_end_str",
+    [
+        (date(2026, 11, 17), "202611162200", "202611172200"),
+        (date(2026, 10, 25), "202610242100", "202610252200"),
+        (date(2026, 3, 29), "202603282200", "202603292100"),
+    ],
+)
+def test_prepare_generation_params_accepts_valid_input(
+    day, expected_start_str, expected_end_str
+):
+    params = prepare_generation_params(day)
+    assert params["periodStart"] == expected_start_str
+    assert params["periodEnd"] == expected_end_str
+    assert "securityToken" not in params
+    assert params["documentType"] == "A75"
+    assert params["processType"] == "A16"
+    assert params["in_Domain"] == '10YLT-1001A0008Q'
+
+
+@pytest.mark.parametrize(
+    "day, expected_start_str, expected_end_str, flow_direction",
+    [
+        (date(2026, 11, 17), "202611162200", "202611172200",(ENTSOE_LT_ZONE, ENTSOE_LV_ZONE)),
+    ],
+)
+def test_prepare_flows_params_accepts_valid_input(
+    day, expected_start_str, expected_end_str, flow_direction
+):
+    params = prepare_flows_params(day, flow_direction)
+    assert params["periodStart"] == expected_start_str
+    assert params["periodEnd"] == expected_end_str
+    assert "securityToken" not in params
+    assert params["documentType"] == "A11"
+    assert params["out_Domain"] == '10YLT-1001A0008Q'
+    assert params["in_Domain"] == '10YLV-1001A00074'
 
 
 def test_get_entsoe_token_returns_value(monkeypatch):

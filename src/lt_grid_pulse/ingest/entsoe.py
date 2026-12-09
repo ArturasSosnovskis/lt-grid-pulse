@@ -300,6 +300,19 @@ def prepare_generation_params(day: date) -> dict[str, str]:
     }
 
 
+def prepare_flows_params(day: date, flow_direction: tuple[str, str]) -> dict[str, str]:
+    """Query parameters for one Vilnius day of actual LT cross border electricity flows (without the token)."""
+    period_start, period_end = local_day_bounds_utc(day)
+
+    return {
+        "documentType": ENTSOE_FLOWS_DOCUMENT_TYPE,
+        "out_Domain": flow_direction[0],
+        "in_Domain": flow_direction[1],
+        "periodStart": period_start.strftime("%Y%m%d%H%M"),
+        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
+    }
+
+
 def get_entsoe_token() -> str:
     """Return the ENTSO-E token from the environment; raise ValueError if missing or empty"""
     token = os.environ.get(ENTSOE_TOKEN_VAR_NAME)
@@ -308,12 +321,18 @@ def get_entsoe_token() -> str:
     return token
 
 
-def prepare_entsoe_params(day: date, source: str, flow=None) -> dict[str, str]:
+def prepare_entsoe_params(
+    day: date, source: str, flow_direction: tuple[str, str] | None = None
+) -> dict[str, str]:
     """Collect ENTSO-E params for requested source (and day). No token"""
     if source == "load":
         params = prepare_load_params(day)
     elif source == "generation":
         params = prepare_generation_params(day)
+    elif source == "flows":
+        if flow_direction is None:
+            raise ValueError("flows source requires flow_direction")
+        params = prepare_flows_params(day, flow_direction)
     else:
         raise ValueError(f"Unknown source: {source}")
 
