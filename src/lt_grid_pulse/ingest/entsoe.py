@@ -55,6 +55,95 @@ ENTSOE_FLOW_DIRECTIONS = [
 ]
 
 
+# --- Request: params per dataset, token, fetch ---
+
+
+def prepare_load_params(day: date) -> dict[str, str]:
+    """Query parameters for one Vilnius day of actual LT electricity load (without the token)."""
+    period_start, period_end = local_day_bounds_utc(day)
+
+    return {
+        "documentType": ENTSOE_LOAD_DOCUMENT_TYPE,
+        "processType": ENTSOE_PROCESS_TYPE,
+        "outBiddingZone_Domain": ENTSOE_LT_ZONE,
+        "periodStart": period_start.strftime("%Y%m%d%H%M"),
+        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
+    }
+
+
+def prepare_generation_params(day: date) -> dict[str, str]:
+    """Query parameters for one Vilnius day of actual LT electricity generation (without the token)."""
+    period_start, period_end = local_day_bounds_utc(day)
+
+    return {
+        "documentType": ENTSOE_GENERATION_DOCUMENT_TYPE,
+        "processType": ENTSOE_PROCESS_TYPE,
+        "in_Domain": ENTSOE_LT_ZONE,
+        "periodStart": period_start.strftime("%Y%m%d%H%M"),
+        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
+    }
+
+
+def prepare_flows_params(day: date, flow_direction: tuple[str, str]) -> dict[str, str]:
+    """Query parameters for one Vilnius day of actual LT cross border electricity flows (without the token)."""
+    period_start, period_end = local_day_bounds_utc(day)
+
+    return {
+        "documentType": ENTSOE_FLOWS_DOCUMENT_TYPE,
+        "out_Domain": flow_direction[0],
+        "in_Domain": flow_direction[1],
+        "periodStart": period_start.strftime("%Y%m%d%H%M"),
+        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
+    }
+
+
+def prepare_entsoe_params(
+    day: date, source: str, flow_direction: tuple[str, str] | None = None
+) -> dict[str, str]:
+    """Collect ENTSO-E params for requested source (and day). No token"""
+    if source == "load":
+        params = prepare_load_params(day)
+    elif source == "generation":
+        params = prepare_generation_params(day)
+    elif source == "flows":
+        if flow_direction is None:
+            raise ValueError("flows source requires flow_direction")
+        params = prepare_flows_params(day, flow_direction)
+    else:
+        raise ValueError(f"Unknown source: {source}")
+
+    return params
+
+
+def get_entsoe_token() -> str:
+    """Return the ENTSO-E token from the environment; raise ValueError if missing or empty"""
+    token = os.environ.get(ENTSOE_TOKEN_VAR_NAME)
+    if not token:
+        raise ValueError(f"{ENTSOE_TOKEN_VAR_NAME} is not set or empty")
+    return token
+
+
+def fetch_entsoe_daily_data(day: date, params: dict[str, str]) -> bytes:
+    """Return the ENTSO-E XML bytes for one Vilnius day for specified source.
+
+    Raises ValueError if ENTSO-E returns an HTTP error. The message has only the
+    status code and the day, not the URL, because the URL contains the token."""
+    params_w_token = {**params, "securityToken": get_entsoe_token()}
+    try:
+        response = get_with_retry(
+            url=ENTSOE_BASE_URL, params=params_w_token, timeout=ENTSOE_CALL_TIMEOUT_S
+        )
+    except HTTPStatusError as exc:
+        raise ValueError(
+            f"ENTSO-E returned HTTP {exc.response.status_code} for {day}"
+        ) from None
+
+    return response.content
+
+
+# --- Parse: ENTSO-E XML -> generic rows (shared by all datasets) ---
+
+
 def xml_single_element_to_text(
     el: etree._Element, path: str, ns: dict[str, str]
 ) -> str | None:
@@ -143,6 +232,9 @@ def parse_entsoe_xml(
     return output
 
 
+# --- Align: generic rows -> each dataset's row shape ---
+
+
 def align_entsoe_load(
     data: list[dict[str, datetime | float | str | None]],
 ) -> list[dict[str, datetime | float]]:
@@ -171,6 +263,9 @@ def align_entsoe_generation(
         }
         for row in data
     ]
+
+
+# --- Validate: one Vilnius day per dataset ---
 
 
 def validate_load_rows(
@@ -274,87 +369,7 @@ def validate_generation_rows(
     return validated, quarantined
 
 
-def prepare_load_params(day: date) -> dict[str, str]:
-    """Query parameters for one Vilnius day of actual LT electricity load (without the token)."""
-    period_start, period_end = local_day_bounds_utc(day)
-
-    return {
-        "documentType": ENTSOE_LOAD_DOCUMENT_TYPE,
-        "processType": ENTSOE_PROCESS_TYPE,
-        "outBiddingZone_Domain": ENTSOE_LT_ZONE,
-        "periodStart": period_start.strftime("%Y%m%d%H%M"),
-        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
-    }
-
-
-def prepare_generation_params(day: date) -> dict[str, str]:
-    """Query parameters for one Vilnius day of actual LT electricity generation (without the token)."""
-    period_start, period_end = local_day_bounds_utc(day)
-
-    return {
-        "documentType": ENTSOE_GENERATION_DOCUMENT_TYPE,
-        "processType": ENTSOE_PROCESS_TYPE,
-        "in_Domain": ENTSOE_LT_ZONE,
-        "periodStart": period_start.strftime("%Y%m%d%H%M"),
-        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
-    }
-
-
-def prepare_flows_params(day: date, flow_direction: tuple[str, str]) -> dict[str, str]:
-    """Query parameters for one Vilnius day of actual LT cross border electricity flows (without the token)."""
-    period_start, period_end = local_day_bounds_utc(day)
-
-    return {
-        "documentType": ENTSOE_FLOWS_DOCUMENT_TYPE,
-        "out_Domain": flow_direction[0],
-        "in_Domain": flow_direction[1],
-        "periodStart": period_start.strftime("%Y%m%d%H%M"),
-        "periodEnd": period_end.strftime("%Y%m%d%H%M"),
-    }
-
-
-def get_entsoe_token() -> str:
-    """Return the ENTSO-E token from the environment; raise ValueError if missing or empty"""
-    token = os.environ.get(ENTSOE_TOKEN_VAR_NAME)
-    if not token:
-        raise ValueError(f"{ENTSOE_TOKEN_VAR_NAME} is not set or empty")
-    return token
-
-
-def prepare_entsoe_params(
-    day: date, source: str, flow_direction: tuple[str, str] | None = None
-) -> dict[str, str]:
-    """Collect ENTSO-E params for requested source (and day). No token"""
-    if source == "load":
-        params = prepare_load_params(day)
-    elif source == "generation":
-        params = prepare_generation_params(day)
-    elif source == "flows":
-        if flow_direction is None:
-            raise ValueError("flows source requires flow_direction")
-        params = prepare_flows_params(day, flow_direction)
-    else:
-        raise ValueError(f"Unknown source: {source}")
-
-    return params
-
-
-def fetch_entsoe_daily_data(day: date, params: dict[str, str]) -> bytes:
-    """Return the ENTSO-E XML bytes for one Vilnius day for specified source.
-
-    Raises ValueError if ENTSO-E returns an HTTP error. The message has only the
-    status code and the day, not the URL, because the URL contains the token."""
-    params_w_token = {**params, "securityToken": get_entsoe_token()}
-    try:
-        response = get_with_retry(
-            url=ENTSOE_BASE_URL, params=params_w_token, timeout=ENTSOE_CALL_TIMEOUT_S
-        )
-    except HTTPStatusError as exc:
-        raise ValueError(
-            f"ENTSO-E returned HTTP {exc.response.status_code} for {day}"
-        ) from None
-
-    return response.content
+# --- Day pipelines: params -> fetch -> parse -> align -> validate ---
 
 
 def ingest_load_day(
