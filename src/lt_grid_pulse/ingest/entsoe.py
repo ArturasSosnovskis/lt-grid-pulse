@@ -344,6 +344,17 @@ def ingest_load_day(
     """Fetch, parse, remap and validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
     xml = fetch_entsoe_daily_data(day, params=prepare_entsoe_params(day, "load"))
     rows = parse_entsoe_xml(xml=xml)
-    renamed_rows = align_entsoe_load(rows)
-    good, quarantined = validate_load_rows(day=day, data=renamed_rows)
+    aligned_rows = align_entsoe_load(rows)
+    good, quarantined = validate_load_rows(day=day, data=aligned_rows)
+    return good, quarantined
+
+
+def ingest_generation_day(
+    day: date,
+) -> tuple[list[dict[str, datetime | float | str | bool]], list[QuarantinedRow]]:
+    """Fetch, parse, remap and validate one Vilnius day of ENTSO-E generation; return (good_rows, quarantined_rows)."""
+    xml = fetch_entsoe_daily_data(day, params=prepare_entsoe_params(day, "generation"))
+    rows = parse_entsoe_xml(xml=xml)
+    aligned_rows = align_entsoe_generation(rows)
+    good, quarantined = validate_generation_rows(day=day, data=aligned_rows)
     return good, quarantined
