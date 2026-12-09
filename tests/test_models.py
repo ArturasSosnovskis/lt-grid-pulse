@@ -7,6 +7,7 @@ from lt_grid_pulse.ingest.models import (
     MeteoForecastRow,
     EntsoeLoadRow,
     EntsoeGenerationRow,
+    EntsoeFlowRow,
 )
 
 
@@ -310,3 +311,44 @@ ENTSOE_GENERATION_INVALID_CHANGES = [
 def test_entsoe_generation_model_rejects_invalid_rows(changes):
     with pytest.raises(ValidationError):
         EntsoeGenerationRow.model_validate({**ENTSOE_GENERATION_VALID_ROW, **changes})
+
+
+ENTSOE_FLOW_VALID_ROW = {
+    "ts_utc": TS,
+    "from_zone": "10YLT-1001A0008Q",  # LT
+    "to_zone": "10YLV-1001A00074",  # LV
+    "flow_mw": 0.0,  # real value: LT -> LV was 0 MW all day on 17 Nov
+}
+
+ENTSOE_FLOW_VALID_CHANGES = [
+    {},  # real row
+    {"flow_mw": 5000.0},  # upper bound, included
+    {"flow_mw": 700},  # int input accepted
+    {
+        "from_zone": "10YLV-1001A00074",
+        "to_zone": "10YLT-1001A0008Q",
+    },  # the other direction
+]
+
+
+@pytest.mark.parametrize("change", ENTSOE_FLOW_VALID_CHANGES)
+def test_entsoe_flow_model_accepts_valid_rows(change):
+    row = {**ENTSOE_FLOW_VALID_ROW, **change}
+    EntsoeFlowRow.model_validate(row)
+
+
+ENTSOE_FLOW_INVALID_CHANGES = [
+    {"ts_utc": datetime(2026, 11, 16, 22, 0)},  # naive datetime
+    {"ts_utc": "2026-11-16T22:00Z"},  # string: strict, no converter
+    {"flow_mw": 5000.1},  # above upper bound, rejected
+    {"flow_mw": -0.1},  # below lower bound, rejected
+    {"flow_mw": "205.4"},  # str input, rejected by strict model setting
+    {"from_zone": None},  # None for one of the codes
+    {"to_zone": None},  # None for one of the codes
+]
+
+
+@pytest.mark.parametrize("change", ENTSOE_FLOW_INVALID_CHANGES)
+def test_entsoe_flow_model_rejects_invalid_rows(change):
+    with pytest.raises(ValidationError):
+        EntsoeFlowRow.model_validate({**ENTSOE_FLOW_VALID_ROW, **change})

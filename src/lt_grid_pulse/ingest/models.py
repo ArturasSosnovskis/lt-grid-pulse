@@ -130,11 +130,19 @@ class EntsoeLoadRow(BaseModel):
     load_mw: float = Field(ge=ENTSOE_MW_LOWER_BOUND, le=ENTSOE_MW_UPPER_BOUND)
 
 
-
 class EntsoeGenerationRow(BaseModel):
     model_config = ConfigDict(strict=True)
 
     ts_utc: AwareDatetime
     psr_type: str
-    quantity_mw: float = Field(ge=ENTSOE_MW_LOWER_BOUND, le=ENTSOE_MW_UPPER_BOUND)
     is_consumption: bool
+    quantity_mw: float = Field(ge=ENTSOE_MW_LOWER_BOUND, le=ENTSOE_MW_UPPER_BOUND)
+
+
+class EntsoeFlowRow(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    ts_utc: AwareDatetime
+    from_zone: str
+    to_zone: str
+    flow_mw: float = Field(ge=ENTSOE_MW_LOWER_BOUND, le=ENTSOE_MW_UPPER_BOUND)
