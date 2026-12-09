@@ -6,6 +6,7 @@ from lt_grid_pulse.ingest.models import (
     MeteoRawRow,
     MeteoForecastRow,
     EntsoeLoadRow,
+    EntsoeGenerationRow,
 )
 
 
@@ -231,7 +232,7 @@ def test_forecast_model_dump_renames_ts_and_ignores_extra_keys():
 # ENTSO-E MODEL TESTS
 TS = datetime(2026, 11, 16, 22, 0, tzinfo=timezone.utc)
 
-ENTSOE_VALID_ROWS = [
+ENTSOE_LOAD_VALID_ROWS = [
     # (row, expected load_mw)
     (
         {"ts_utc": TS, "load_mw": 1404.77437},
@@ -243,7 +244,7 @@ ENTSOE_VALID_ROWS = [
 ]
 
 
-@pytest.mark.parametrize("parsed_row, expected_result", ENTSOE_VALID_ROWS)
+@pytest.mark.parametrize("parsed_row, expected_result", ENTSOE_LOAD_VALID_ROWS)
 def test_entsoe_load_model_accepts_valid_rows(parsed_row, expected_result):
     row = EntsoeLoadRow.model_validate(parsed_row)
     assert row.ts_utc == TS
@@ -251,7 +252,7 @@ def test_entsoe_load_model_accepts_valid_rows(parsed_row, expected_result):
     assert isinstance(row.load_mw, float)
 
 
-ENTSOE_INVALID_ROWS = [
+ENTSOE_LOAD_INVALID_ROWS = [
     # load_mw checks
     {"ts_utc": TS, "load_mw": -0.1},  # just below the lower bound
     {"ts_utc": TS, "load_mw": 5000.1},  # just above the upper bound
@@ -265,7 +266,47 @@ ENTSOE_INVALID_ROWS = [
 ]
 
 
-@pytest.mark.parametrize("invalid_row", ENTSOE_INVALID_ROWS)
+@pytest.mark.parametrize("invalid_row", ENTSOE_LOAD_INVALID_ROWS)
 def test_entsoe_load_model_rejects_invalid_rows(invalid_row):
     with pytest.raises(ValidationError):
         EntsoeLoadRow.model_validate(invalid_row)
+
+
+ENTSOE_GENERATION_VALID_ROW = {
+    "ts_utc": TS,
+    "psr_type": "B19",
+    "quantity_mw": 1404.77437,
+    "is_consumption": True,
+}
+
+ENTSOE_GENERATION_VALID_CHANGES = [
+    {},  # real row
+    {"quantity_mw": 0.0},  # quantity_mw lower bound
+    {"quantity_mw": 5000.0},  # quantity_mw upper bound
+    {"quantity_mw": 5000},  # quantity_mw int input
+    {"is_consumption": False},  # is_consumption bool False input
+]
+
+
+@pytest.mark.parametrize("change", ENTSOE_GENERATION_VALID_CHANGES)
+def test_entsoe_generation_model_accepts_valid_rows(change):
+    row = {**ENTSOE_GENERATION_VALID_ROW, **change}
+    EntsoeGenerationRow.model_validate(row)
+
+
+ENTSOE_GENERATION_INVALID_CHANGES = [
+    {"ts_utc": datetime(2026, 11, 16, 22, 0)},  # naive datetime
+    {"ts_utc": "2026-11-16T22:00Z"},  # string: strict, no converter
+    {"quantity_mw": -0.1},  # just below the lower bound
+    {"quantity_mw": 5000.1},  # just above the upper bound
+    {"quantity_mw": "1404.77"},  # string: strict mode rejects it
+    {"psr_type": None},  # None value rejected
+    {"psr_type": 19},  # int instead of str value
+    {"is_consumption": "True"},  # strict mode: str for is_consumption rejected
+]
+
+
+@pytest.mark.parametrize("changes", ENTSOE_GENERATION_INVALID_CHANGES)
+def test_entsoe_generation_model_rejects_invalid_rows(changes):
+    with pytest.raises(ValidationError):
+        EntsoeGenerationRow.model_validate({**ENTSOE_GENERATION_VALID_ROW, **changes})
