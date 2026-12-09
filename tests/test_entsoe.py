@@ -4,6 +4,7 @@ from pathlib import Path
 from lt_grid_pulse.ingest.entsoe import (
     parse_entsoe_xml,
     validate_load_rows,
+    validate_generation_rows,
     prepare_load_params,
     get_entsoe_token,
     ENTSOE_TOKEN_VAR_NAME,
@@ -141,6 +142,47 @@ def test_validate_load_rows_drops_rows_outside_day():
     assert len(good) == 96
     assert quarantined == []
     assert good[0]["ts_utc"] == day_start(day)
+
+
+def make_generation_rows(
+    day: date, count: int, psr_type: str, is_consumption: bool
+) -> list[dict]:
+    """One generation series: `count` 15-minute rows from the start of the local day."""
+    return [
+        {**row, "psr_type": psr_type, "is_consumption": is_consumption, "quantity_mw": row["load_mw"]}
+        for row in make_rows(day_start(day), count)
+    ]
+
+
+def test_validate_generation_rows_accepts_full_day():
+    day = date(2026, 11, 17)
+    rows = make_generation_rows(day, 96, "B19", False) + make_generation_rows(day, 96, "B16", False)
+    good, quarantined = validate_generation_rows(day, rows)
+    assert len(good) == 192
+    assert quarantined == []
+
+
+def test_validate_generation_rows_raises_on_short_series():
+    day = date(2026, 11, 17)
+    rows = make_generation_rows(day, 95, "B19", False) + make_generation_rows(day, 96, "B16", False)
+    with pytest.raises(ValueError, match="B19"):
+        validate_generation_rows(day, rows)
+
+
+def test_validate_generation_rows_generation_and_consumption_are_two_series():
+    day = date(2026, 11, 17)
+    rows = make_generation_rows(day, 96, "B10", False) + make_generation_rows(day, 96, "B10", True)
+    good, quarantined = validate_generation_rows(day, rows)
+    assert len(good) == 192
+    assert quarantined == []
+
+
+def test_validate_generation_rows_raises_on_duplicate_key():
+    day = date(2026, 11, 17)
+    rows = make_generation_rows(day, 96, "B19", False)
+    rows.append(rows[0])  # same ts, psr_type and is_consumption twice
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_generation_rows(day, rows)
 
 
 @pytest.mark.parametrize(

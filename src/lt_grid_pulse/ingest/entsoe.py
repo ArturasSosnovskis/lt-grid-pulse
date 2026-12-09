@@ -10,7 +10,11 @@ from lt_grid_pulse.utils.timez import (
     local_day_bounds_utc,
     intervals_in_local_day,
 )
-from lt_grid_pulse.ingest.models import EntsoeLoadRow, QuarantinedRow
+from lt_grid_pulse.ingest.models import (
+    EntsoeLoadRow,
+    EntsoeGenerationRow,
+    QuarantinedRow,
+)
 
 ENTSOE_RESOLUTIONS = {
     "PT15M": 15,
@@ -139,18 +143,40 @@ def parse_entsoe_xml(
     return output
 
 
-def rename_entsoe_load(
+def align_entsoe_load(
     data: list[dict[str, datetime | float | str | None]],
 ) -> list[dict[str, datetime | float]]:
     """Select only needed attributes of ENTSO-E common output and align naming to fit the ENTSO-E load row model."""
 
-    return [{"ts_utc": row["ts_utc"], "load_mw": row["quantity_mw"]} for row in data]
+    return [
+        {
+            "ts_utc": row["ts_utc"],
+            "load_mw": row["quantity_mw"],
+        }
+        for row in data
+    ]
+
+
+def align_entsoe_generation(
+    data: list[dict[str, datetime | float | str | None]],
+) -> list[dict[str, datetime | str | bool | float]]:
+    """Select only needed attributes of ENTSO-E common output and align naming to fit the ENTSO-E generation row model."""
+
+    return [
+        {
+            "ts_utc": row["ts_utc"],
+            "psr_type": row["psr_type"],
+            "is_consumption": row["out_domain"] is not None,
+            "quantity_mw": row["quantity_mw"],
+        }
+        for row in data
+    ]
 
 
 def validate_load_rows(
     day: date, data: list[dict[str, datetime | float]]
 ) -> tuple[list[dict[str, datetime | float]], list[QuarantinedRow]]:
-    """Validate ENTSO-E one day's load rows; return (good_rows, quarantined_rows).
+    """Validate ENTSO-E one day's load rows; return (validated, quarantined).
 
     Rows outside the day are dropped. Bad rows are quarantined.
     Raise ValueError if a timestamp appears more than once, or if good + quarantined
@@ -182,7 +208,7 @@ def validate_load_rows(
     duplicate_cnt = len(in_window_ts) - len(set(in_window_ts))
     if duplicate_cnt > 0:
         raise ValueError(
-            f"ENTSO-E data for {day}: {duplicate_cnt} duplicate timestamp(s)."
+            f"ENTSO-E load data for {day}: {duplicate_cnt} duplicate timestamp(s)."
         )
 
     validated_row_cnt = len(validated)
@@ -191,8 +217,60 @@ def validate_load_rows(
     intervals_in_local_day_cnt = intervals_in_local_day(day)
     if intervals_in_local_day_cnt != overall_row_cnt:
         raise ValueError(
-            f"ENTSO-E data counts: for {day} expected {intervals_in_local_day_cnt} rows, got {overall_row_cnt}."
+            f"ENTSO-E load data counts: for {day} expected {intervals_in_local_day_cnt} rows, got {overall_row_cnt}."
         )
+    return validated, quarantined
+
+
+def validate_generation_rows(
+    day: date, data: list[dict[str, datetime | str | bool | float]]
+) -> tuple[list[dict[str, datetime | str | bool | float]], list[QuarantinedRow]]:
+    """Validate ENTSO-E one day's generation rows; return (validated, quarantined).
+
+    Rows outside the day are dropped. Bad rows are quarantined.
+    Raise ValueError if a row key ("ts_utc", "psr_type", "is_consumption") appears more than once, or if a series ("psr_type", "is_consumption") count
+    doesn't match the day's interval count.
+    """
+    start_dt, end_dt = local_day_bounds_utc(day)
+    validated = []
+    quarantined = []
+    in_window_keys = set()
+    duplicate_keys = []
+    series_cnt = {}
+
+    for row in data:
+        if start_dt <= row["ts_utc"] < end_dt:
+            row_key = (row["ts_utc"], row["psr_type"], row["is_consumption"])
+            if row_key in in_window_keys:
+                duplicate_keys.append(row_key)
+            in_window_keys.add(row_key)
+            series = (row["psr_type"], row["is_consumption"])
+            series_cnt[series] = series_cnt.get(series, 0) + 1
+            try:
+                validated_row = EntsoeGenerationRow.model_validate(row).model_dump()
+                validated.append(validated_row)
+            except ValidationError as exc:
+                quarantined.append(
+                    QuarantinedRow(
+                        day=day,
+                        raw=json.dumps(row, default=str),
+                        reason="; ".join(
+                            f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
+                        ),
+                    )
+                )
+
+    if len(duplicate_keys) > 0:
+        raise ValueError(
+            f"ENTSO-E generation data for {day} has duplicate key(s): {duplicate_keys}"
+        )
+
+    intervals_in_local_day_cnt = intervals_in_local_day(day)
+    for series, count in series_cnt.items():
+        if count != intervals_in_local_day_cnt:
+            raise ValueError(
+                f"ENTSO-E generation data counts: for {day}, {series} expected {intervals_in_local_day_cnt} rows, got {count}."
+            )
     return validated, quarantined
 
 
@@ -266,6 +344,6 @@ def ingest_load_day(
     """Fetch, parse, remap and validate one Vilnius day of ENTSO-E load; return (good_rows, quarantined_rows)."""
     xml = fetch_entsoe_daily_data(day, params=prepare_entsoe_params(day, "load"))
     rows = parse_entsoe_xml(xml=xml)
-    renamed_rows = rename_entsoe_load(rows)
+    renamed_rows = align_entsoe_load(rows)
     good, quarantined = validate_load_rows(day=day, data=renamed_rows)
     return good, quarantined
