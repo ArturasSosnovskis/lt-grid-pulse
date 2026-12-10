@@ -265,6 +265,22 @@ def align_entsoe_generation(
     ]
 
 
+def align_entsoe_flows(
+    data: list[dict[str, datetime | float | str | None]],
+) -> list[dict[str, datetime | float | str]]:
+    """Select only needed attributes of ENTSO-E common output and align naming to fit the ENTSO-E flows row model."""
+
+    return [
+        {
+            "ts_utc": row["ts_utc"],
+            "from_zone": row["out_domain"],
+            "to_zone": row["in_domain"],
+            "flow_mw": row["quantity_mw"],
+        }
+        for row in data
+    ]
+
+
 # --- Validate: one Vilnius day per dataset ---
 
 
@@ -367,6 +383,22 @@ def validate_generation_rows(
                 f"ENTSO-E generation data counts: for {day}, {series} expected {intervals_in_local_day_cnt} rows, got {count}."
             )
     return validated, quarantined
+
+
+def validate_flow_rows(day, data):
+    start_dt, end_dt = local_day_bounds_utc(day)
+    in_window_keys = set()
+    duplicate_keys = []
+
+    for row in data:
+        if start_dt <= row["ts_utc"] < end_dt:
+            row_key = (row["ts_utc"], row["from_zone"], row["to_zone"])
+            if row_key in in_window_keys:
+                duplicate_keys.append(row_key)
+            in_window_keys.add(row_key)
+            series = (row["from_zone"], row["to_zone"])
+            series_cnt[series] = series_cnt.get(se
+ries, 0) + 1
 
 
 # --- Day pipelines: params -> fetch -> parse -> align -> validate ---
