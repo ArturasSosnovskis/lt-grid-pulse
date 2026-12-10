@@ -465,8 +465,41 @@ def ingest_generation_day(
     day: date,
 ) -> tuple[list[dict[str, datetime | float | str | bool]], list[QuarantinedRow]]:
     """Fetch, parse, remap and validate one Vilnius day of ENTSO-E generation; return (good_rows, quarantined_rows)."""
-    xml = fetch_entsoe_daily_data(day, params=prepare_entsoe_params(day, "generation"))
+    xml = fetch_entsoe_daily_data(
+        day,
+        params=prepare_entsoe_params(day, "generation"),
+    )
     rows = parse_entsoe_xml(xml=xml)
     aligned_rows = align_entsoe_generation(rows)
-    good, quarantined = validate_generation_rows(day=day, data=aligned_rows)
+    good, quarantined = validate_generation_rows(
+        day=day,
+        data=aligned_rows,
+    )
+    return good, quarantined
+
+
+def ingest_flows_day(
+    day: date,
+) -> tuple[list[dict[str, datetime | str | float]], list[QuarantinedRow]]:
+    """Fetch, parse, remap and validate one Vilnius day of ENTSO-E flow; return (good_rows, quarantined_rows)."""
+    all_rows = []
+    for direction in ENTSOE_FLOW_DIRECTIONS:
+        try:
+            xml = fetch_entsoe_daily_data(
+                day,
+                params=prepare_entsoe_params(
+                    day,
+                    "flows",
+                    flow_direction=direction,
+                ),
+            )
+        except ValueError as exc:
+            raise ValueError(f"{exc}: direction/s: {direction}") from None
+        rows = parse_entsoe_xml(xml=xml)
+        aligned_rows = align_entsoe_flows(rows)
+        all_rows.extend(aligned_rows)
+    good, quarantined = validate_flow_rows(
+        day=day,
+        data=all_rows,
+    )
     return good, quarantined
