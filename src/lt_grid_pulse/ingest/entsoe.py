@@ -13,6 +13,7 @@ from lt_grid_pulse.utils.timez import (
 from lt_grid_pulse.ingest.models import (
     EntsoeLoadRow,
     EntsoeGenerationRow,
+    EntsoeFlowRow,
     QuarantinedRow,
 )
 
@@ -385,10 +386,21 @@ def validate_generation_rows(
     return validated, quarantined
 
 
-def validate_flow_rows(day, data):
+def validate_flow_rows(
+    day: date, data: list[dict[str, datetime | float | str]]
+) -> tuple[list[dict[str, datetime | str | float]], list[QuarantinedRow]]:
+    """Validate ENTSO-E one day's flows rows; return (validated, quarantined).
+
+    Rows outside the day are dropped. Bad rows are quarantined.
+    Raise ValueError if a row key ("ts_utc", "from_zone", "to_zone") appears more than once, if a series ("from_zone", "to_zone") count
+    doesn't match the day's interval count or an expected direction of the series is missing.
+    """
     start_dt, end_dt = local_day_bounds_utc(day)
+    validated = []
+    quarantined = []
     in_window_keys = set()
     duplicate_keys = []
+    series_cnt = {}
 
     for row in data:
         if start_dt <= row["ts_utc"] < end_dt:
@@ -397,8 +409,42 @@ def validate_flow_rows(day, data):
                 duplicate_keys.append(row_key)
             in_window_keys.add(row_key)
             series = (row["from_zone"], row["to_zone"])
-            series_cnt[series] = series_cnt.get(se
-ries, 0) + 1
+            series_cnt[series] = series_cnt.get(series, 0) + 1
+            try:
+                validated_row = EntsoeFlowRow.model_validate(row).model_dump()
+                validated.append(validated_row)
+            except ValidationError as exc:
+                quarantined.append(
+                    QuarantinedRow(
+                        day=day,
+                        raw=json.dumps(row, default=str),
+                        reason="; ".join(
+                            f"{err['loc'][0]}: {err['msg']}" for err in exc.errors()
+                        ),
+                    )
+                )
+    if len(duplicate_keys) > 0:
+        raise ValueError(
+            f"ENTSO-E flows data for {day} has duplicate key(s): {duplicate_keys}"
+        )
+    series_set = set(series_cnt.keys())
+    if series_set != set(ENTSOE_FLOW_DIRECTIONS):
+        missing_directions = [
+            direction
+            for direction in ENTSOE_FLOW_DIRECTIONS
+            if direction not in series_set
+        ]
+        raise ValueError(
+            f"ENTSO-E flow direction/s missing for {day}: {missing_directions}"
+        )
+
+    intervals_in_local_day_cnt = intervals_in_local_day(day)
+    for series, count in series_cnt.items():
+        if count != intervals_in_local_day_cnt:
+            raise ValueError(
+                f"ENTSO-E flow data counts: for {day}, {series} expected {intervals_in_local_day_cnt} rows, got {count}."
+            )
+    return validated, quarantined
 
 
 # --- Day pipelines: params -> fetch -> parse -> align -> validate ---
