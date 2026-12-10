@@ -5,13 +5,16 @@ from lt_grid_pulse.ingest.entsoe import (
     parse_entsoe_xml,
     validate_load_rows,
     validate_generation_rows,
+    validate_flow_rows,
     prepare_load_params,
     prepare_generation_params,
     prepare_flows_params,
     get_entsoe_token,
     ENTSOE_TOKEN_VAR_NAME,
     ENTSOE_LT_ZONE,
-    ENTSOE_LV_ZONE, 
+    ENTSOE_LV_ZONE,
+    ENTSOE_SE4_ZONE,
+    ENTSOE_FLOW_DIRECTIONS,
 )
 from lt_grid_pulse.utils.timez import local_day_bounds_utc
 
@@ -187,6 +190,56 @@ def test_validate_generation_rows_raises_on_duplicate_key():
     rows.append(rows[0])  # same ts, psr_type and is_consumption twice
     with pytest.raises(ValueError, match="duplicate"):
         validate_generation_rows(day, rows)
+
+
+def make_flow_rows(day: date, count: int, from_zone: str, to_zone: str) -> list[dict]:
+    """One flow direction: `count` 15-minute rows from the start of the local day."""
+    return [
+        {**row, "from_zone": from_zone, "to_zone": to_zone, "flow_mw": row["load_mw"]}
+        for row in make_rows(day_start(day), count)
+    ]
+
+
+def make_all_flow_rows(day: date, count: int) -> list[dict]:
+    """All 6 directions, `count` rows each."""
+    rows = []
+    for from_zone, to_zone in ENTSOE_FLOW_DIRECTIONS:
+        rows.extend(make_flow_rows(day, count, from_zone, to_zone))
+    return rows
+
+
+def test_validate_flow_rows_accepts_full_day():
+    day = date(2026, 11, 17)
+    good, quarantined = validate_flow_rows(day, make_all_flow_rows(day, 96))
+    assert len(good) == 576
+    assert quarantined == []
+
+
+def test_validate_flow_rows_raises_on_short_direction():
+    day = date(2026, 11, 17)
+    rows = make_all_flow_rows(day, 96)
+    rows.pop()  # last direction now has 95 rows
+    with pytest.raises(ValueError, match="expected 96 rows, got 95"):
+        validate_flow_rows(day, rows)
+
+
+def test_validate_flow_rows_raises_on_missing_direction():
+    day = date(2026, 11, 17)
+    rows = [
+        row
+        for row in make_all_flow_rows(day, 96)
+        if not (row["from_zone"] == ENTSOE_LT_ZONE and row["to_zone"] == ENTSOE_SE4_ZONE)
+    ]  # LT -> SE4 left out
+    with pytest.raises(ValueError, match="missing"):
+        validate_flow_rows(day, rows)
+
+
+def test_validate_flow_rows_raises_on_duplicate_key():
+    day = date(2026, 11, 17)
+    rows = make_all_flow_rows(day, 96)
+    rows.append(rows[0])  # same ts, from_zone and to_zone twice
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_flow_rows(day, rows)
 
 
 @pytest.mark.parametrize(
