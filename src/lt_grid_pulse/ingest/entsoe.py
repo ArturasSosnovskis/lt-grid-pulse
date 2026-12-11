@@ -464,7 +464,9 @@ def ingest_load_day(
 def ingest_generation_day(
     day: date,
 ) -> tuple[list[dict[str, datetime | float | str | bool]], list[QuarantinedRow]]:
-    """Fetch, parse, remap and validate one Vilnius day of ENTSO-E generation; return (good_rows, quarantined_rows)."""
+    """Fetch, parse, remap and validate one Vilnius day of ENTSO-E generation; return (good_rows, quarantined_rows).
+
+    Ensure order by ts_utc, psr_type, is_consumption."""
     xml = fetch_entsoe_daily_data(
         day,
         params=prepare_entsoe_params(day, "generation"),
@@ -475,13 +477,19 @@ def ingest_generation_day(
         day=day,
         data=aligned_rows,
     )
-    return good, quarantined
+    good_ordered = sorted(
+        good, key=lambda row: (row["ts_utc"], row["psr_type"], row["is_consumption"])
+    )
+
+    return good_ordered, quarantined
 
 
 def ingest_flows_day(
     day: date,
 ) -> tuple[list[dict[str, datetime | str | float]], list[QuarantinedRow]]:
-    """Fetch, parse, remap and validate one Vilnius day of ENTSO-E flow; return (good_rows, quarantined_rows)."""
+    """Fetch, parse, remap and validate one Vilnius day of ENTSO-E flow; return (good_rows, quarantined_rows).
+
+    Ensure order by ts_utc, from_zone, to_zone."""
     all_rows = []
     for direction in ENTSOE_FLOW_DIRECTIONS:
         try:
@@ -502,4 +510,8 @@ def ingest_flows_day(
         day=day,
         data=all_rows,
     )
-    return good, quarantined
+
+    good_ordered = sorted(
+        good, key=lambda row: (row["ts_utc"], row["from_zone"], row["to_zone"])
+    )
+    return good_ordered, quarantined
