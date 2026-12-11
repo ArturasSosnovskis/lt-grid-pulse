@@ -2,8 +2,8 @@
 
 A data pipeline for the Lithuanian power grid: it ingests day-ahead electricity prices, grid load and generation, and weather data, models them with dbt into a star schema, and serves them on a dashboard.
 
-**Status: v0.1 + weather + grid load.** The Elering price ingest, the meteo.lt weather ingest (observations and
-forecasts) and ENTSO-E actual load run from the command line and write Parquet.
+**Status: v0.1 + weather + ENTSO-E grid data.** The Elering price ingest, the meteo.lt weather ingest (observations and
+forecasts) and ENTSO-E actual electricity load, generation and cross-border flows run from the command line and write Parquet.
 
 
 ## Data sources
@@ -12,7 +12,8 @@ forecasts) and ENTSO-E actual load run from the command line and write Parquet.
 |---|---|---|
 | [Elering API](https://dashboard.elering.ee/assets/api-doc.html) | LT day-ahead prices, 15-minute intervals | ✅ v0.1 |
 | [api.meteo.lt](https://api.meteo.lt/) | hourly weather observations (5 stations), long-term forecasts (5 cities) | ✅ |
-| [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/) | LT actual total load, 15-minute intervals (token required) | ✅ |
+| [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/) | LT actual electricity total load, generation per production type, cross-border flows; in 15-minute intervals (token required) | ✅ |
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 for you if needed).
@@ -33,30 +34,6 @@ ENTSOE_API_TOKEN=your-token-here
 
 ## Usage
 
-### Grid load (ENTSO-E)
-
-Fetch Lithuania's total load for a range of Vilnius local days.
-```bash
-uv run --env-file .env lt-grid-pulse entsoe-load --start 2026-10-01 --end 2026-10-31 --out data/raw/entsoe_load_2026-10.parquet
-```
-Same options as `elering` (`--start`, `--end` included, `--out`).
-One request per day; each takes about 7 seconds, so a month takes about 3.5 minutes.
-
-Output, one row per 15-minute interval:
-
-| Column | Type | Meaning |
-|---|---|---|
-| `ts_utc` | timestamp, UTC | start of the interval |
-| `load_mw` | float | average load in the interval, MW |
-
-Rows per local day: 96, 92 on the spring clock change, 100 on the autumn one. October 2026 gives 2,980 rows.
-
-- ENTSO-E leaves a data point out when its value equals the previous one; the parser fills it with the previous value.
-- Rows with `load_mw` outside 0…5,000 MW go to `<out name>_quarantine.parquet`, as for Elering.
-- A day that is incomplete or not yet published (a future day) stops the run; no file is written.
-- HTTP errors report only the status code and the day: the request URL contains the token, so it's never printed.
-
-
 ### Elering prices
 
 Fetch Elering LT prices for a date range and write them to a Parquet file:
@@ -72,7 +49,6 @@ uv run lt-grid-pulse elering --start 2026-10-01 --end 2026-10-31 --out data/raw/
 | `--out` | Parquet file to write; missing folders are created, an existing file is replaced |
 
 Run `uv run lt-grid-pulse elering --help` for the full option list.
-
 
 ### Output
 
@@ -105,6 +81,95 @@ A bad row doesn't stop the run: good + quarantined rows must still add up to the
 - A day that is incomplete or not yet published: the run fails and **no file is written**
   (all or nothing). Elering publishes the next day's prices around midday CET.
 - Temporary API or network errors are retried with a back-off before giving up.
+
+### Grid load (ENTSO-E)
+
+Fetch Lithuania's total load for a range of local days.
+```bash
+uv run --env-file .env lt-grid-pulse entsoe-load --start 2026-10-01 --end 2026-10-31 --out data/raw/entsoe_load_2026-10.parquet
+```
+Same options as `elering` (`--start`, `--end` included, `--out`).
+One request per day; each takes about 7 seconds, so a month takes about 3.5 minutes.
+
+Output, one row per 15-minute interval:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `ts_utc` | timestamp, UTC | start of the interval |
+| `load_mw` | float | average load in the interval, MW |
+
+Rows per local day: 96, 92 on the spring clock change, 100 on the autumn one. October 2026 gives 2,980 rows.
+
+- ENTSO-E leaves a data point out when its value equals the previous one; the parser fills it with the previous value.
+
+### Generation per production type (ENTSO-E)
+
+Fetch Lithuania's electricity generation per production type for a range of local days:
+```bash
+uv run --env-file .env lt-grid-pulse entsoe-generation --start 2026-10-01 --end 2026-10-31 --out data/raw/entsoe_generation_2026-10.parquet
+```
+Same options as `entsoe-load`. One request per day, a month takes about 5-10 minutes.
+
+Output, one row per production type per 15-minute interval (long format):
+
+| Column | Type | Meaning |
+|---|---|---|
+| `ts_utc` | timestamp, UTC | start of the interval |
+| `psr_type` | text | ENTSO-E production type code, e.g. `B19` = wind onshore, `B16` = solar ([code list](https://transparencyplatform.zendesk.com/hc/en-us/articles/15856995130004-Production-Type-and-Fuel-Type)) |
+| `is_consumption` | bool | `True` = power the unit **took** from the grid (pumped storage, batteries) |
+| `quantity_mw` | float | average generation (or consumption) in the interval, MW |
+
+- Pumped storage (`B10`) and energy storage (`B25`) both produce and consume. ENTSO-E sends the consumption
+  as a second series with the same code, so these types have two rows per interval: one with
+  `is_consumption = False` and one with `True`. Both values are ≥ 0.
+- The key of a row is (`ts_utc`, `psr_type`, `is_consumption`). Codes are kept as is.
+- 17 Nov 2026: 11 series (9 codes, 2 with consumption) × 96 = 1,056 rows. October 2026: 32,780 rows.
+  A production type that reports nothing on some day is not an error; it's just missing that day.
+- Each series that is present must cover the full day (96 / 92 / 100 rows), or the run stops.
+
+### Cross-border physical flows (ENTSO-E)
+
+Fetch physical flows on Lithuania's three borders for a range of local days:
+```bash
+uv run --env-file .env lt-grid-pulse entsoe-flows --start 2026-10-01 --end 2026-10-31 --out data/raw/entsoe_flows_2026-10.parquet
+```
+Same options as `entsoe-load`. Each direction is its own request, so one day takes 6 requests; a month
+takes about 50 minutes.
+
+Output, one row per direction per 15-minute interval:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `ts_utc` | timestamp, UTC | start of the interval |
+| `from_zone` | text | EIC code of the zone the power leaves |
+| `to_zone` | text | EIC code of the zone the power enters |
+| `flow_mw` | float | average physical flow in that direction, MW (≥ 0) |
+
+Directions (both ways on each border):
+
+| Border | Zone code |
+|---|---|
+| Latvia | `10YLV-1001A00074` |
+| Poland (LitPol Link) | `10YPL-AREA-----S` |
+| Sweden SE4 (NordBalt) | `10Y1001A1001A47J` |
+
+Lithuania is `10YLT-1001A0008Q`. Example: `from_zone = 10YLT-1001A0008Q`, `to_zone = 10YLV-1001A00074` is
+export from LT to LV.
+
+- Flows are not netted here: LT→LV and LV→LT are both kept. Net import per border is computed later in dbt.
+- All 6 directions must be present with the full day, or the run stops.
+- 17 Nov 2026: 6 × 96 = 576 rows. October 2026: 17,880 rows.
+
+### Common to all ENTSO-E commands
+
+- Start date after end date or input not in YYYY-MM-DD format: the commands stop before any API call, exit code 2.
+- A day that is incomplete or not yet published stops the run; no file is written.
+- Rows outside 0…5,000 MW go to `<out name>_quarantine.parquet`, as for Elering.
+- Temporary API or network errors are retried with a back-off before giving up.
+- HTTP errors report only the status code and the day; the token is never printed.
+- Rows are written in a fixed order, so rerunning the same range gives a byte-identical file.
+- 17 Nov 2026 was cross-checked against [entsoe-py](https://github.com/EnergieID/entsoe-py): every generation
+  value and the LT→LV flow match exactly.
 
 ### Weather observations (meteo.lt)
 
