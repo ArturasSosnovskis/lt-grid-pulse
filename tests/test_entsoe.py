@@ -176,6 +176,11 @@ def test_validate_generation_rows_raises_on_short_series():
         validate_generation_rows(day, rows)
 
 
+def test_validate_generation_rows_raises_on_empty_day():
+    with pytest.raises(ValueError, match="no rows"):
+        validate_generation_rows(date(2026, 11, 17), [])
+
+
 def test_validate_generation_rows_generation_and_consumption_are_two_series():
     day = date(2026, 11, 17)
     rows = make_generation_rows(day, 96, "B10", False) + make_generation_rows(day, 96, "B10", True)

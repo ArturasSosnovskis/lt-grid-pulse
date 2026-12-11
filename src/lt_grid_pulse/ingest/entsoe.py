@@ -377,6 +377,13 @@ def validate_generation_rows(
             f"ENTSO-E generation data for {day} has duplicate key(s): {duplicate_keys}"
         )
 
+    # Types vary per day, but a published day always has at least one series.
+    # ENTSO-E answers "no data" with HTTP 200 and no TimeSeries, so check it here.
+    if not series_cnt:
+        raise ValueError(
+            f"ENTSO-E generation data for {day}: no rows in the day (not published yet?)."
+        )
+
     intervals_in_local_day_cnt = intervals_in_local_day(day)
     for series, count in series_cnt.items():
         if count != intervals_in_local_day_cnt:
