@@ -19,7 +19,11 @@ from lt_grid_pulse.ingest.meteo import (
     STATION_CODES,
     PLACE_CODES,
 )
-from lt_grid_pulse.ingest.entsoe import ingest_load_day
+from lt_grid_pulse.ingest.entsoe import (
+    ingest_load_day,
+    ingest_generation_day,
+    ingest_flows_day,
+)
 
 # meteo.lt allows 180 requests/min → 1 request per 1/3 of a  second
 METEO_PAUSE_BETWEEN_REQUESTS = 1 / 3
@@ -251,7 +255,103 @@ def entsoe_load(
         all_good_rows.extend(good_rows)
         all_quarantined_rows.extend(quarantined_rows)
         print(
-            f"{day}: {len(good_rows)} rows returned, {len(quarantined_rows)} rows quarantined"
+            f"ENTSO-E load for {day}: {len(good_rows)} rows returned, {len(quarantined_rows)} rows quarantined"
+        )
+
+    all_good_rows_df = pd.DataFrame(all_good_rows)
+    all_good_rows_df.to_parquet(out, index=False)
+    print(f"Wrote {len(all_good_rows_df)} rows to: {out}")
+
+    quarantine_out = out.with_stem(f"{out.stem}_quarantine")
+    if len(all_quarantined_rows) > 0:
+        all_quarantined_rows_df = pd.DataFrame(all_quarantined_rows)
+        all_quarantined_rows_df.to_parquet(quarantine_out, index=False)
+        print(f"Quarantined {len(all_quarantined_rows_df)} rows to: {quarantine_out}")
+    else:
+        quarantine_out.unlink(
+            missing_ok=True
+        )  # remove a stale file from an earlier run
+        print("No rows quarantined")
+
+
+@app.command()
+def entsoe_generation(
+    start: Annotated[
+        date,
+        typer.Option(help="Start date (Vilnius Local Time) of the requested period."),
+    ],
+    end: Annotated[
+        date,
+        typer.Option(
+            help="End date (end date inclusive, Vilnius Local Time) of the requested period."
+        ),
+    ],
+    out: Annotated[Path, typer.Option(help="Path to which the output file is saved.")],
+):
+    """Fetch ENTSO-E Lithuania electricity grid generation for a date range and store to a Parquet file."""
+    try:
+        days = dates_in_period(start, end)
+    except ValueError as exc:
+        raise typer.BadParameter(message=str(exc))
+
+    out.parent.mkdir(exist_ok=True, parents=True)
+
+    all_good_rows = []
+    all_quarantined_rows = []
+    for day in days:
+        good_rows, quarantined_rows = ingest_generation_day(day=day)
+        all_good_rows.extend(good_rows)
+        all_quarantined_rows.extend(quarantined_rows)
+        print(
+            f"ENTSO-E generation for {day}: {len(good_rows)} rows returned, {len(quarantined_rows)} rows quarantined"
+        )
+
+    all_good_rows_df = pd.DataFrame(all_good_rows)
+    all_good_rows_df.to_parquet(out, index=False)
+    print(f"Wrote {len(all_good_rows_df)} rows to: {out}")
+
+    quarantine_out = out.with_stem(f"{out.stem}_quarantine")
+    if len(all_quarantined_rows) > 0:
+        all_quarantined_rows_df = pd.DataFrame(all_quarantined_rows)
+        all_quarantined_rows_df.to_parquet(quarantine_out, index=False)
+        print(f"Quarantined {len(all_quarantined_rows_df)} rows to: {quarantine_out}")
+    else:
+        quarantine_out.unlink(
+            missing_ok=True
+        )  # remove a stale file from an earlier run
+        print("No rows quarantined")
+
+
+@app.command()
+def entsoe_flows(
+    start: Annotated[
+        date,
+        typer.Option(help="Start date (Vilnius Local Time) of the requested period."),
+    ],
+    end: Annotated[
+        date,
+        typer.Option(
+            help="End date (end date inclusive, Vilnius Local Time) of the requested period."
+        ),
+    ],
+    out: Annotated[Path, typer.Option(help="Path to which the output file is saved.")],
+):
+    """Fetch ENTSO-E Lithuania electricity grid cross-border flows for a date range and store to a Parquet file."""
+    try:
+        days = dates_in_period(start, end)
+    except ValueError as exc:
+        raise typer.BadParameter(message=str(exc))
+
+    out.parent.mkdir(exist_ok=True, parents=True)
+
+    all_good_rows = []
+    all_quarantined_rows = []
+    for day in days:
+        good_rows, quarantined_rows = ingest_flows_day(day=day)
+        all_good_rows.extend(good_rows)
+        all_quarantined_rows.extend(quarantined_rows)
+        print(
+            f"ENTSO-E flows for {day}: {len(good_rows)} rows returned, {len(quarantined_rows)} rows quarantined"
         )
 
     all_good_rows_df = pd.DataFrame(all_good_rows)
